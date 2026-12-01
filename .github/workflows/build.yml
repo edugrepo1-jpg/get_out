@@ -117,8 +117,7 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Add r8s kernel build swap
-        if: matrix.target == 'r8s'
+      - name: Add kernel build swap
         shell: bash
         run: |
           set -euo pipefail
@@ -152,14 +151,12 @@ jobs:
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Set up build JDK
-        if: matrix.target != 'r8s'
         uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Install pinned r8s build JDK
-        if: matrix.target == 'r8s'
+      - name: Install pinned build JDK
         env:
           JDK_URL: https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.4.1%2B1/OpenJDK25U-jdk_x64_linux_hotspot_25.0.4.1_1.tar.gz
           JDK_SHA256: dbb698396d478e7fa2b1e50f4103324b2a99b90569ee27c33f2261f9215cf41e
