@@ -19,6 +19,10 @@ on:
         description: Full ROM source commit SHA (required outside DEBUG and for r8s)
         type: string
         default: ''
+      VERIFY_OTA_BASE:
+        description: Check the OTA certificate in EROFS and keep only the verification report
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,6 +41,17 @@ jobs:
         target: ${{ fromJSON(inputs.TARGET == 'all' && '["c2s","c1s","x1s","y2s","z3s","r8s"]' || format('["{0}"]', inputs.TARGET)) }}
 
     steps:
+      - name: Check OTA base build options
+        if: ${{ inputs.VERIFY_OTA_BASE }}
+        env:
+          DEBUG: ${{ inputs.DEBUG }}
+          TARGET: ${{ inputs.TARGET }}
+        run: |
+          if [[ "$DEBUG" == true || "$TARGET" == all ]]; then
+            echo '::error::OTA base verification requires one explicit non-DEBUG target.'
+            exit 1
+          fi
+
       - name: Check requested source revision
         if: ${{ !inputs.DEBUG || matrix.target == 'r8s' || inputs.SOURCE_REF != '' }}
         env:
@@ -127,6 +142,7 @@ jobs:
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Add kernel build swap
+        if: ${{ !inputs.VERIFY_OTA_BASE }}
         shell: bash
         run: |
           set -euo pipefail
@@ -200,7 +216,7 @@ jobs:
         run: bash scripts/fetch_large_files.sh
 
       - name: Cache the r8s kernel binaries
-        if: matrix.target == 'r8s'
+        if: ${{ matrix.target == 'r8s' && !inputs.VERIFY_OTA_BASE }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ secrets.ROM_KERNEL_DIRECTORY }}
@@ -209,9 +225,12 @@ jobs:
       - name: Build ROM
         env:
           DEBUG: ${{ github.event.inputs.DEBUG }}
+          VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
         run: |
           flags=(-z -k)
-          if [ "$DEBUG" = "true" ]; then
+          if [[ "$VERIFY_OTA_BASE" == true ]]; then
+            flags=(--ota-trust --partition system)
+          elif [[ "$DEBUG" == true ]]; then
             flags+=(-d)
           fi
 
@@ -219,7 +238,7 @@ jobs:
           ./build.sh "${{ matrix.target }}" erofs "${flags[@]}"
 
       - name: Prepare r8s release artifacts
-        if: matrix.target == 'r8s'
+        if: ${{ matrix.target == 'r8s' && !inputs.VERIFY_OTA_BASE }}
         env:
           ROM_DIRECTORY: ${{ secrets.ROM_OUTPUT_DIRECTORY }}
           KERNEL_DIRECTORY: ${{ secrets.ROM_KERNEL_DIRECTORY }}
@@ -232,7 +251,7 @@ jobs:
             --output "$RUNNER_TEMP/rom-release"
 
       - name: Upload r8s kernel and checksums
-        if: matrix.target == 'r8s'
+        if: ${{ matrix.target == 'r8s' && !inputs.VERIFY_OTA_BASE }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: GmKernel-r8s
@@ -244,6 +263,7 @@ jobs:
           retention-days: 7
 
       - name: Upload zips to Gofile
+        if: ${{ !inputs.VERIFY_OTA_BASE }}
         env:
           TARGET_DIR: out/target/${{ matrix.target }}
         run: |
@@ -283,7 +303,7 @@ jobs:
           exit $failed
 
       - name: Prepare OTA manifest for Studio
-        if: ${{ !inputs.DEBUG }}
+        if: ${{ !inputs.DEBUG && !inputs.VERIFY_OTA_BASE }}
         id: ota_manifest
         env:
           DEVICE: ${{ matrix.target }}
@@ -309,3 +329,12 @@ jobs:
           path: ${{ runner.temp }}/studio/sleepyhead-ota-manifest.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload the OTA base verification report
+        if: ${{ inputs.VERIFY_OTA_BASE }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ota-base-verification-${{ matrix.target }}
+          path: out/target/${{ matrix.target }}/build-info.json
+          if-no-files-found: error
+          retention-days: 7
