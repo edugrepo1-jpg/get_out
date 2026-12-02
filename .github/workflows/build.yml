@@ -268,3 +268,31 @@ jobs:
           done
 
           exit $failed
+
+      - name: Prepare OTA manifest for Studio
+        if: ${{ !inputs.DEBUG }}
+        id: ota_manifest
+        env:
+          DEVICE: ${{ matrix.target }}
+        run: |
+          descriptor="out/target/$DEVICE/sleepyhead-ota-release.json"
+          if [[ ! -f "$descriptor" ]]; then
+            exit 0
+          fi
+          curl --fail --silent --show-error \
+            "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/.github/scripts/export-ota-manifest.py" \
+            --output "$RUNNER_TEMP/export-ota-manifest.py"
+          manifest="$RUNNER_TEMP/studio/sleepyhead-ota-manifest.json"
+          python3 "$RUNNER_TEMP/export-ota-manifest.py" \
+            --target-dir "out/target/$DEVICE" --device "$DEVICE" \
+            --source "$(git rev-parse HEAD)" --output "$manifest"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the Studio manifest
+        if: steps.ota_manifest.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sleepyhead-ota-manifest-${{ matrix.target }}
+          path: ${{ runner.temp }}/studio/sleepyhead-ota-manifest.json
+          if-no-files-found: error
+          retention-days: 14
