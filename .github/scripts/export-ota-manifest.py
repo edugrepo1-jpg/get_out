@@ -19,17 +19,19 @@ MODELS = {
 }
 
 
-def check_recovery(package, archive, facts, device):
+def check_recovery(package, archive, facts, device, revision):
     descriptor = archive.getinfo(RECOVERY_DESCRIPTOR)
     if not 0 < descriptor.file_size <= 4096 or 'payload.bin' in archive.namelist():
         raise ValueError('Invalid recovery ZIP layout')
     data = json.loads(archive.read(descriptor))
     model = data.get('model')
+    source = data.get('sourceBuild')
+    target = data.get('targetBuild')
     if (not isinstance(model, str) or model not in MODELS[device]
-            or data.get('schema') != 1 or data.get('device') != device
-            or not facts.get('pre-build') or facts.get('pre-build') == facts.get('post-build')
-            or data.get('sourceBuild') != facts.get('pre-build')
-            or data.get('targetBuild') != facts.get('post-build')
+            or data.get('schema') != 2 or data.get('device') != device
+            or not isinstance(source, str) or not re.fullmatch(r'[a-f0-9]{40}', source)
+            or target != revision or source == target
+            or 'pre-build' in facts or 'pre-build-incremental' in facts
             or facts.get('ota-wipe') == 'yes' or facts.get('ota-downgrade') == 'yes'
             or '_UNSIGNED' in package.name):
         raise ValueError('Recovery candidate lacks exact update identity or is unsigned')
@@ -83,7 +85,7 @@ def export(target, device, revision, output, run, attempt, workflow):
         if len(pairs) != len(facts) or facts.get('pre-device') != device or facts.get('ota-type') != ota_type:
             raise ValueError('Package target or OTA format does not match this build job')
         if ota_format == 'recovery':
-            check_recovery(package, archive, facts, device)
+            check_recovery(package, archive, facts, device, revision)
         else:
             archive.getinfo('payload_properties.txt')
             with archive.open('payload.bin') as payload:
