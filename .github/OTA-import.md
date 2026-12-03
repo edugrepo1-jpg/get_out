@@ -10,3 +10,9 @@ O workflow **Build ColorOS 17 Port** tem dois caminhos. O build normal recebe o 
 O JSON inclui `format` com valor `recovery`, `package` com o nome do ZIP assinado, `source` com o commit de destino, `version`, `sequence`, `date` em ISO, `size` em bytes, `sha256`, `changelog` como lista de linhas e `mirrors` como dois objetos com `url` e `signature`. Use URLs HTTPS diretas. As URLs e o changelog entram no artefato desse repositório público. Use um destino autorizado para essa etapa e mantenha credenciais fora do descritor.
 
 A importação confere o tamanho, o SHA-256, os metadados de versão do ZIP e o formato do rodapé Android. A estação de verificação do Studio confere a assinatura criptográfica, o segundo espelho e a política do modelo antes de permitir publicação.
+
+## Gerar um candidato no GitHub
+
+Preencha `OTA_LINK`, `TARGET`, `SOURCE_REF`, `OTA_MODEL` e `OTA_BASE_REVISION`. O modelo tem de constar no `device.json` da source selecionada. `SOURCE_REF` é o commit de destino e `OTA_BASE_REVISION` é o commit exato já instalado. Esse fluxo usa a raiz pública da origem OTA com a impressão SHA-256 aprovada pela equipe em `SLEEPYHEAD_OTA_ROOT_SHA256`. Configure também `SLEEPYHEAD_OTA_CANDIDATE_RECIPIENT` com o destinatário público age da estação de assinatura.
+
+O candidato fica no artefato `sleepyhead-ota-unsigned-<alvo>`, cifrado para a estação offline. Nessa estação, recupere o ZIP com `age --decrypt -i CAMINHO_DA_IDENTIDADE --output CANDIDATO_UNSIGNED.zip ARQUIVO.zip.age`, confira o modelo e a base e aplique a assinatura OTA. As chaves privadas age e OTA ficam na estação de assinatura. O upload para os espelhos acontece depois da assinatura.
