@@ -16,7 +16,7 @@ on:
         options: [all, r8s, x1s, y2s, z3s, c2s, c1s]
         default: all
       SOURCE_REF:
-        description: Full source commit SHA (required for r8s releases)
+        description: Full ROM source commit SHA (required outside DEBUG and for r8s)
         type: string
         default: ''
 
@@ -38,7 +38,7 @@ jobs:
 
     steps:
       - name: Check requested source revision
-        if: matrix.target == 'r8s' || inputs.SOURCE_REF != ''
+        if: ${{ !inputs.DEBUG || matrix.target == 'r8s' || inputs.SOURCE_REF != '' }}
         env:
           SOURCE_REF: ${{ inputs.SOURCE_REF }}
         run: |
@@ -48,12 +48,23 @@ jobs:
           fi
 
       - name: Checkout private source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ secrets.ROM_SOURCE_REPOSITORY }}
           ref: ${{ inputs.SOURCE_REF }}
           token: ${{ secrets.GH_AUTH }}
           submodules: 'recursive'
+          persist-credentials: false
+
+      - name: Verify checked out source revision
+        if: inputs.SOURCE_REF != ''
+        env:
+          SOURCE_REF: ${{ inputs.SOURCE_REF }}
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$SOURCE_REF" ]]; then
+            echo '::error::The checked out ROM does not match the requested commit.'
+            exit 1
+          fi
 
       # First on purpose: the OTA link expires in 10 minutes
       - name: Download OnePlus OTA
@@ -68,14 +79,12 @@ jobs:
           sudo docker builder prune -a -f
 
       - name: Free disk space (2/3)
-        # TODO: pin to a commit SHA instead of @main
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@cf1e78c50ca91e757bab3edc229027eebfc07871
         with:
           tool-cache: true
 
       - name: Free disk space (3/3)
-        # TODO: pin to a commit SHA instead of @main
-        uses: rokibhasansagar/slimhub_actions@main
+        uses: rokibhasansagar/slimhub_actions@c2a6e4317d3de2b623ac7395b05e9d2149e8289b
         with:
           retain: 'compiler_cmake'
 
@@ -135,7 +144,7 @@ jobs:
 
       - name: Cache cargo binaries
         id: cargo-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cargo/bin
           key: cargo-bin-otadump-${{ runner.os }}
@@ -151,7 +160,7 @@ jobs:
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Set up build JDK
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -174,7 +183,7 @@ jobs:
 
       - name: Cache r8s Hub compilers
         if: matrix.target == 'r8s'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: out/cache/r8s/hub-toolchain
           key: r8s-hub-compilers-${{ runner.os }}-${{ hashFiles('QuantumROM/targets/r8s/compat/hub/toolchain.lock.json') }}
@@ -192,7 +201,7 @@ jobs:
 
       - name: Cache the r8s kernel binaries
         if: matrix.target == 'r8s'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ secrets.ROM_KERNEL_DIRECTORY }}
           key: kernel-r8s-${{ runner.os }}-${{ secrets.ROM_KERNEL_CACHE_KEY }}
@@ -224,7 +233,7 @@ jobs:
 
       - name: Upload r8s kernel and checksums
         if: matrix.target == 'r8s'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: GmKernel-r8s
           path: |
@@ -254,15 +263,19 @@ jobs:
 
           for file in "${files[@]}"; do
             echo "--- Uploading: $file ---"
-            response=$(curl -s --retry 3 --retry-delay 5 -F "file=@$file" https://upload.gofile.io/uploadfile)
-            link=$(echo "$response" | jq -r '.data.downloadPage // empty')
+            if ! response=$(curl --fail --silent --show-error --retry 3 --retry-delay 5 \
+              -F "file=@$file" https://upload.gofile.io/uploadfile); then
+              echo "Upload failed for $(basename "$file")."
+              failed=1
+              continue
+            fi
+            link=$(jq -er 'select(.status == "ok") | .data.downloadPage | strings' <<< "$response") || link=''
 
-            if [[ "$link" == https://gofile.io/d/* ]]; then
+            if [[ "$link" =~ ^https://gofile[.]io/d/[A-Za-z0-9_-]+$ ]]; then
               echo "✅ $(basename "$file"): $link"
               echo "- \`$(basename "$file")\`: $link" >> "$GITHUB_STEP_SUMMARY"
             else
-              echo "❌ Failed to upload $file. Server response:"
-              echo "$response"
+              echo "Invalid Gofile upload response for $(basename "$file")."
               failed=1
             fi
           done
