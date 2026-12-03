@@ -89,12 +89,11 @@ jobs:
         if: ${{ inputs.VERIFY_OTA_BASE || inputs.BUILD_OTA_BASE }}
         env:
           DEBUG: ${{ inputs.DEBUG }}
-          TARGET: ${{ inputs.TARGET }}
           VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
           BUILD_OTA_BASE: ${{ inputs.BUILD_OTA_BASE }}
         run: |
-          if [[ "$DEBUG" == true || "$TARGET" == all || "$VERIFY_OTA_BASE" == "$BUILD_OTA_BASE" ]]; then
-            echo '::error::OTA base verification requires one explicit non-DEBUG target.'
+          if [[ "$DEBUG" == true || "$VERIFY_OTA_BASE" == "$BUILD_OTA_BASE" ]]; then
+            echo '::error::Select only one OTA base mode outside DEBUG.'
             exit 1
           fi
 

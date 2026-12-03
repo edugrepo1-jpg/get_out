@@ -12,11 +12,11 @@ cat > build.sh <<'BUILD'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$@" > arguments
-mkdir -p out/target/c2s
+mkdir -p "out/target/$TARGET"
 if [[ " $* " == *' --ota-source-build '* ]]; then
-  printf 'test candidate\n' > out/target/c2s/sample_UNSIGNED.zip
+  printf 'test candidate\n' > "out/target/$TARGET/sample_UNSIGNED.zip"
 else
-  printf 'test base\n' > out/target/c2s/sample_base.zip
+  printf 'test base %s\n' "$TARGET" > "out/target/$TARGET/sample_$TARGET.zip"
 fi
 BUILD
 chmod +x build.sh
@@ -57,9 +57,11 @@ expect_error 'stale unsigned packages' bash "$script"
 
 
 rm -- out/target/c2s/sample_UNSIGNED.zip
-bash "$script" base
-grep -Fx 'c2s' arguments
-grep -Fx -- '--ota-tuf-root' arguments
-! grep -Fx -- '--ota-source-build' arguments
-age --decrypt --identity fixture.agekey runner/ota-base/sample_base.zip.age | \
-  cmp - out/target/c2s/sample_base.zip
+for model in r8s x1s y2s z3s c1s c2s; do
+  TARGET="$model" bash "$script" base
+  grep -Fx "$model" arguments
+  grep -Fx -- '--ota-tuf-root' arguments
+  ! grep -Fx -- '--ota-source-build' arguments
+  age --decrypt --identity fixture.agekey "runner/ota-base/sample_$model.zip.age" | \
+    cmp - "out/target/$model/sample_$model.zip"
+done

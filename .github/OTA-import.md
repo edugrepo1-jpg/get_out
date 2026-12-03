@@ -19,6 +19,6 @@ O candidato fica no artefato `sleepyhead-ota-unsigned-<alvo>`, cifrado para a es
 
 ## Preparar uma ROM-base para homologação
 
-Selecione um alvo, um commit completo e o link da OTA doadora. Use `VERIFY_OTA_BASE` para construir somente a imagem de sistema e exportar o relatório de confiança. Use `BUILD_OTA_BASE` para gerar também o ZIP completo cifrado com age para a estação. A build normal continua com o fluxo existente de publicação. As duas opções de base são exclusivas entre si.
+Selecione um alvo ou `all`, um commit completo e o link da OTA doadora. Use `VERIFY_OTA_BASE` para construir somente a imagem de sistema e exportar o relatório de confiança. Use `BUILD_OTA_BASE` para gerar também o ZIP completo cifrado com age para a estação. A build normal continua com o fluxo existente de publicação. As duas opções de base são exclusivas entre si.
 
 O workflow confere o SHA-256 da raiz pública antes de construir. Enquanto a origem de metadados responde 404 no bootstrap, usa a raiz pública do commit de bootstrap fixado. A conferência mantém o mesmo SHA-256 aprovado. A imagem precisa da integração do app atualizador e de homologação em hardware antes da distribuição oficial.
