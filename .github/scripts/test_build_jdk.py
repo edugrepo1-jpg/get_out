@@ -17,7 +17,7 @@ WORKFLOW = Path(__file__).resolve().parents[1] / 'workflows/build.yml'
 class PinnedJdk(unittest.TestCase):
     def block(self):
         text = WORKFLOW.read_text(encoding='utf-8')
-        return text.split('      - name: Install pinned r8s build JDK\n', 1)[1].split('\n      - name:', 1)[0]
+        return text.split('      - name: Install pinned build JDK\n', 1)[1].split('\n      - name:', 1)[0]
 
     def install(self, version='25.0.4.1', corrupt=False):
         script = textwrap.dedent(self.block().split('        run: |\n', 1)[1])
@@ -84,12 +84,10 @@ python3() { "$TEST_PYTHON" "$@"; }
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((exported, path), ('', ''))
 
-    def test_other_targets_keep_temurin_17_and_r8s_archive_is_pinned(self):
+    def test_bootstrap_jdk_and_pinned_hub_jdk(self):
         text = WORKFLOW.read_text(encoding='utf-8')
         generic = text.split('      - name: Set up build JDK\n', 1)[1].split('\n      - name:', 1)[0]
-        self.assertIn("if: matrix.target != 'r8s'", generic)
         self.assertIn("java-version: '17'", generic)
-        self.assertIn("if: matrix.target == 'r8s'", self.block())
         self.assertRegex(self.block(), r'JDK_SHA256: [a-f0-9]{64}\n')
         self.assertIn('/adoptium/temurin25-binaries/releases/download/jdk-25.0.4.1%2B1/', self.block())
         self.assertNotIn('25.0.4.1+1', generic)

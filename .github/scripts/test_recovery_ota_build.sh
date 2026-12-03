@@ -13,7 +13,11 @@ cat > build.sh <<'BUILD'
 set -euo pipefail
 printf '%s\n' "$@" > arguments
 mkdir -p out/target/c2s
-printf 'test candidate\n' > out/target/c2s/sample_UNSIGNED.zip
+if [[ " $* " == *' --ota-source-build '* ]]; then
+  printf 'test candidate\n' > out/target/c2s/sample_UNSIGNED.zip
+else
+  printf 'test base\n' > out/target/c2s/sample_base.zip
+fi
 BUILD
 chmod +x build.sh
 
@@ -50,3 +54,12 @@ age --decrypt --identity fixture.agekey runner/ota-candidate/sample_UNSIGNED.zip
   cmp - out/target/c2s/sample_UNSIGNED.zip
 rm -- arguments
 expect_error 'stale unsigned packages' bash "$script"
+
+
+rm -- out/target/c2s/sample_UNSIGNED.zip
+bash "$script" base
+grep -Fx 'c2s' arguments
+grep -Fx -- '--ota-tuf-root' arguments
+! grep -Fx -- '--ota-source-build' arguments
+age --decrypt --identity fixture.agekey runner/ota-base/sample_base.zip.age | \
+  cmp - out/target/c2s/sample_base.zip

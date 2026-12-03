@@ -23,6 +23,10 @@ on:
         description: Check the OTA certificate in EROFS and keep only the verification report
         type: boolean
         default: false
+      BUILD_OTA_BASE:
+        description: Build a full ROM with TUF trust and encrypt the ZIP for offline testing
+        type: boolean
+        default: false
       SIGNED_OTA_RELEASE:
         description: "JSON for a recovery OTA already signed offline. Leave empty to build a ROM."
         type: string
@@ -67,6 +71,7 @@ jobs:
           TARGET: ${{ inputs.TARGET }}
           DEBUG: ${{ inputs.DEBUG }}
           VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
+          BUILD_OTA_BASE: ${{ inputs.BUILD_OTA_BASE }}
         run: |
           if [[ -z "$OTA_LINK" ]]; then
             echo '::error::OTA_LINK is required when building a ROM.'
@@ -74,19 +79,21 @@ jobs:
           fi
           if [[ -n "$OTA_MODEL" || -n "$OTA_BASE_REVISION" ]]; then
             if [[ -z "$OTA_MODEL" || -z "$OTA_BASE_REVISION" || "$TARGET" == all ||
-                  "$DEBUG" == true || "$VERIFY_OTA_BASE" == true ]]; then
+                  "$DEBUG" == true || "$VERIFY_OTA_BASE" == true || "$BUILD_OTA_BASE" == true ]]; then
               echo '::error::A recovery OTA candidate requires one target, its exact model, and its base SHA.'
               exit 1
             fi
           fi
 
       - name: Check OTA base build options
-        if: ${{ inputs.VERIFY_OTA_BASE }}
+        if: ${{ inputs.VERIFY_OTA_BASE || inputs.BUILD_OTA_BASE }}
         env:
           DEBUG: ${{ inputs.DEBUG }}
           TARGET: ${{ inputs.TARGET }}
+          VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
+          BUILD_OTA_BASE: ${{ inputs.BUILD_OTA_BASE }}
         run: |
-          if [[ "$DEBUG" == true || "$TARGET" == all ]]; then
+          if [[ "$DEBUG" == true || "$TARGET" == all || "$VERIFY_OTA_BASE" == "$BUILD_OTA_BASE" ]]; then
             echo '::error::OTA base verification requires one explicit non-DEBUG target.'
             exit 1
           fi
@@ -122,7 +129,7 @@ jobs:
 
       # First on purpose: the OTA link expires in 10 minutes
       - name: Checkout the recovery OTA build tool
-        if: inputs.OTA_MODEL != ''
+        if: ${{ inputs.OTA_MODEL != '' || inputs.VERIFY_OTA_BASE || inputs.BUILD_OTA_BASE }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: ota-workflow
@@ -135,6 +142,13 @@ jobs:
           TARGET: ${{ matrix.target }}
           SOURCE_REF: ${{ inputs.SOURCE_REF }}
         run: bash ota-workflow/.github/scripts/recovery-ota-build.sh prepare
+
+      - name: Prepare the pinned TUF root for the base
+        if: ${{ inputs.VERIFY_OTA_BASE || inputs.BUILD_OTA_BASE }}
+        env:
+          TARGET: ${{ matrix.target }}
+          SOURCE_REF: ${{ inputs.SOURCE_REF }}
+        run: bash ota-workflow/.github/scripts/recovery-ota-build.sh prepare-base
 
       - name: Download OnePlus OTA
         env:
@@ -276,28 +290,28 @@ jobs:
           path: ${{ secrets.ROM_KERNEL_DIRECTORY }}
           key: kernel-r8s-${{ runner.os }}-${{ secrets.ROM_KERNEL_CACHE_KEY }}
 
+      - name: Set up Go for the OTA verifier
+        if: ${{ inputs.OTA_MODEL != '' || inputs.VERIFY_OTA_BASE || inputs.BUILD_OTA_BASE }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: QuantumROM/patches/coloros/ota/tuf-client/go.mod
+          cache: false
+
       - name: Build ROM
-        if: inputs.OTA_MODEL == ''
+        if: ${{ inputs.OTA_MODEL == '' && !inputs.BUILD_OTA_BASE }}
         env:
           DEBUG: ${{ github.event.inputs.DEBUG }}
           VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
         run: |
           flags=(-z -k)
           if [[ "$VERIFY_OTA_BASE" == true ]]; then
-            flags=(--ota-trust --partition system)
+            flags=(--partition system --ota-tuf-root "$RUNNER_TEMP/sleepyhead-ota-public-root.json" --ota-tuf-sha256 "$OTA_ROOT_SHA256")
           elif [[ "$DEBUG" == true ]]; then
             flags+=(-d)
           fi
 
           echo "Running: ./build.sh ${{ matrix.target }} erofs ${flags[*]}"
           ./build.sh "${{ matrix.target }}" erofs "${flags[@]}"
-
-      - name: Set up Go for the OTA verifier
-        if: inputs.OTA_MODEL != ''
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: QuantumROM/patches/coloros/ota/tuf-client/go.mod
-          cache: false
 
       - name: Build and encrypt the unsigned recovery OTA
         if: inputs.OTA_MODEL != ''
@@ -317,8 +331,26 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Build and encrypt the full OTA base
+        if: inputs.BUILD_OTA_BASE
+        env:
+          TARGET: ${{ matrix.target }}
+          SOURCE_REF: ${{ inputs.SOURCE_REF }}
+        run: |
+          sudo apt-get install -y age
+          bash ota-workflow/.github/scripts/recovery-ota-build.sh base
+
+      - name: Upload the encrypted OTA base
+        if: inputs.BUILD_OTA_BASE
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sleepyhead-ota-base-${{ matrix.target }}
+          path: ${{ runner.temp }}/ota-base/*.zip.age
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Prepare r8s release artifacts
-        if: ${{ matrix.target == 'r8s' && !inputs.VERIFY_OTA_BASE && inputs.OTA_MODEL == '' }}
+        if: ${{ matrix.target == 'r8s' && !inputs.VERIFY_OTA_BASE && !inputs.BUILD_OTA_BASE && inputs.OTA_MODEL == '' }}
         env:
           ROM_DIRECTORY: ${{ secrets.ROM_OUTPUT_DIRECTORY }}
           KERNEL_DIRECTORY: ${{ secrets.ROM_KERNEL_DIRECTORY }}
@@ -331,7 +363,7 @@ jobs:
             --output "$RUNNER_TEMP/rom-release"
 
       - name: Upload r8s kernel and checksums
-        if: ${{ matrix.target == 'r8s' && !inputs.VERIFY_OTA_BASE && inputs.OTA_MODEL == '' }}
+        if: ${{ matrix.target == 'r8s' && !inputs.VERIFY_OTA_BASE && !inputs.BUILD_OTA_BASE && inputs.OTA_MODEL == '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: GmKernel-r8s
@@ -343,7 +375,7 @@ jobs:
           retention-days: 7
 
       - name: Upload zips to Gofile
-        if: ${{ !inputs.VERIFY_OTA_BASE && inputs.OTA_MODEL == '' }}
+        if: ${{ !inputs.VERIFY_OTA_BASE && !inputs.BUILD_OTA_BASE && inputs.OTA_MODEL == '' }}
         env:
           TARGET_DIR: out/target/${{ matrix.target }}
         run: |
@@ -383,7 +415,7 @@ jobs:
           exit $failed
 
       - name: Prepare OTA manifest for Studio
-        if: ${{ !inputs.DEBUG && !inputs.VERIFY_OTA_BASE && inputs.OTA_MODEL == '' }}
+        if: ${{ !inputs.DEBUG && !inputs.VERIFY_OTA_BASE && !inputs.BUILD_OTA_BASE && inputs.OTA_MODEL == '' }}
         id: ota_manifest
         env:
           DEVICE: ${{ matrix.target }}
@@ -412,7 +444,7 @@ jobs:
           retention-days: 14
 
       - name: Upload the OTA base verification report
-        if: ${{ inputs.VERIFY_OTA_BASE }}
+        if: ${{ inputs.VERIFY_OTA_BASE || inputs.BUILD_OTA_BASE }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ota-base-verification-${{ matrix.target }}
@@ -437,11 +469,12 @@ jobs:
           TARGET: ${{ inputs.TARGET }}
           DEBUG: ${{ inputs.DEBUG }}
           VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
+          BUILD_OTA_BASE: ${{ inputs.BUILD_OTA_BASE }}
           OTA_MODEL: ${{ inputs.OTA_MODEL }}
           OTA_BASE_REVISION: ${{ inputs.OTA_BASE_REVISION }}
         run: |
           if [[ "$TARGET" == all || "$DEBUG" == true || "$VERIFY_OTA_BASE" == true ||
-                -n "$OTA_MODEL" || -n "$OTA_BASE_REVISION" ]]; then
+                "$BUILD_OTA_BASE" == true || -n "$OTA_MODEL" || -n "$OTA_BASE_REVISION" ]]; then
             echo '::error::Signed OTA import requires one explicit non-DEBUG release target.'
             exit 1
           fi
