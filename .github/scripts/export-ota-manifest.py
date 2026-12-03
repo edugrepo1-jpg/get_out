@@ -7,12 +7,16 @@ import json
 import os
 import re
 import struct
+import tempfile
 import zipfile
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 RECOVERY_DESCRIPTOR = 'META-INF/com/android/sleepyhead-recovery.json'
+MAX_DESCRIPTOR = 24000
+MAX_PACKAGE = 16 * 1024 ** 3
 MODELS = {
     'x1s': {'SM-G980F', 'SM-G981B'}, 'z3s': {'SM-G988B'}, 'y2s': {'SM-G985F', 'SM-G986B'},
     'c2s': {'SM-N985F', 'SM-N986B'}, 'r8s': {'SM-G780F'}, 'c1s': {'SM-N980F', 'SM-N981B'},
@@ -46,30 +50,86 @@ def check_recovery(package, archive, facts, device, revision):
 
 
 def approved_url(value):
+    if not isinstance(value, str):
+        raise ValueError('Manifest needs direct HTTPS artifact URLs')
     parsed = urlsplit(value)
     if (
         parsed.scheme != 'https' or parsed.hostname is None or parsed.port is not None
         or parsed.username is not None or parsed.password is not None or parsed.fragment
         or '.' not in parsed.hostname or parsed.hostname.endswith('.example')
+        or (parsed.hostname == 'gofile.io' and parsed.path.startswith('/d/'))
     ):
         raise ValueError('Manifest needs direct HTTPS artifact URLs')
     return parsed.hostname
 
 
-def export(target, device, revision, output, run, attempt, workflow):
-    descriptor = target / 'sleepyhead-ota-release.json'
-    if not descriptor.is_file():
-        return
-    if descriptor.stat().st_size > 24000:
+def read_descriptor(path):
+    with path.open('rb') as stream:
+        raw = stream.read(MAX_DESCRIPTOR + 1)
+    if len(raw) > MAX_DESCRIPTOR:
         raise ValueError('OTA descriptor exceeds maximum size')
-    info = json.loads(descriptor.read_text(encoding='utf-8'))
-    ota_format = info['format']
-    if ota_format not in ('ab', 'virtual-ab', 'recovery'):
-        raise ValueError('Unsupported OTA format')
+    info = json.loads(raw)
+    if not isinstance(info, dict):
+        raise ValueError('OTA descriptor must be a JSON object')
+    return info
+
+
+def package_name(info):
     name = info['package']
     if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,150}\.zip', name):
         raise ValueError('Package must be a ZIP directly in the build output')
-    package = target / name
+    return name
+
+
+class RejectRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def import_signed_recovery(target, info, allowed_hosts):
+    package = target / package_name(info)
+    if info['format'] != 'recovery' or '_UNSIGNED' in package.name:
+        raise ValueError('Signed import requires a recovery OTA package')
+    size, expected = info['size'], info['sha256']
+    if type(size) is not int or not 0 < size <= MAX_PACKAGE or not re.fullmatch(r'[0-9a-f]{64}', expected):
+        raise ValueError('Signed import requires the final ZIP byte size and SHA-256')
+    mirrors = info['mirrors']
+    if len(mirrors) != 2 or len({approved_url(mirror['url']) for mirror in mirrors}) != 2:
+        raise ValueError('Signed import requires two independent mirrors')
+    if any(approved_url(mirror[key]) not in allowed_hosts for mirror in mirrors for key in ('url', 'signature')):
+        raise ValueError('Signed import contains a host outside SLEEPYHEAD_OTA_MIRROR_HOSTS')
+    digest = hashlib.sha256()
+    received = 0
+    request = Request(mirrors[0]['url'], headers={'Accept-Encoding': 'identity'})
+    with tempfile.TemporaryDirectory(dir=target) as staging:
+        partial = Path(staging) / 'package.zip'
+        with build_opener(RejectRedirects()).open(request, timeout=60) as response, partial.open('wb') as stream:
+            if response.status != 200 or response.headers.get('Content-Encoding', 'identity') != 'identity':
+                raise ValueError('Mirror did not return the direct, unencoded OTA ZIP')
+            while chunk := response.read(min(1024 * 1024, size - received + 1)):
+                received += len(chunk)
+                if received > size:
+                    raise ValueError('Mirror exceeds the signed package size')
+                digest.update(chunk)
+                stream.write(chunk)
+        if received != size or digest.hexdigest() != expected:
+            raise ValueError('Mirror package does not match the declared byte size or SHA-256')
+        partial.replace(package)
+
+
+def export(target, device, revision, output, run, attempt, workflow, *, signed_descriptor=None, allowed_hosts=()):
+    descriptor = target / 'sleepyhead-ota-release.json' if signed_descriptor is None else signed_descriptor
+    info = read_descriptor(descriptor)
+    ota_format = info['format']
+    if ota_format not in ('ab', 'virtual-ab', 'recovery'):
+        raise ValueError('Unsupported OTA format')
+    if not re.fullmatch(r'[0-9a-f]{40}', revision) or not re.fullmatch(r'[0-9a-f]{40}', workflow):
+        raise ValueError('Recorded source and workflow must be immutable commits')
+    if signed_descriptor is not None:
+        if info.get('source') != revision:
+            raise ValueError('Signed import source differs from the requested ROM commit')
+        import_signed_recovery(target, info, allowed_hosts)
+    package = target / package_name(info)
     if not package.is_file() or package.is_symlink():
         raise ValueError('Expected a regular ZIP from this build')
     with zipfile.ZipFile(package) as archive:
@@ -91,8 +151,6 @@ def export(target, device, revision, output, run, attempt, workflow):
             with archive.open('payload.bin') as payload:
                 if payload.read(4) != b'CrAU':
                     raise ValueError('Invalid update_engine payload')
-    if not re.fullmatch(r'[0-9a-f]{40}', revision) or not re.fullmatch(r'[0-9a-f]{40}', workflow):
-        raise ValueError('Recorded source and workflow must be immutable commits')
     version = info['version']
     sequence = info['sequence']
     changelog = info['changelog']
@@ -122,7 +180,7 @@ def export(target, device, revision, output, run, attempt, workflow):
         },
     }
     body = json.dumps(manifest, ensure_ascii=False)
-    if len(body.encode('utf-8')) > 24000:
+    if len(body.encode('utf-8')) > MAX_DESCRIPTOR:
         raise ValueError('OTA manifest exceeds maximum size')
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(body + '\n', encoding='utf-8')
@@ -134,8 +192,14 @@ if __name__ == '__main__':
     options.add_argument('--device', choices=MODELS, required=True)
     options.add_argument('--source', required=True)
     options.add_argument('--output', type=Path, required=True)
-    options = options.parse_args()
-    export(
-        options.target_dir, options.device, options.source, options.output,
-        int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT']), os.environ['GITHUB_SHA'],
-    )
+    options.add_argument('--signed-descriptor', type=Path)
+    args = options.parse_args()
+    try:
+        export(
+            args.target_dir, args.device, args.source, args.output,
+            int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT']), os.environ['GITHUB_SHA'],
+            signed_descriptor=args.signed_descriptor,
+            allowed_hosts=os.environ.get('SLEEPYHEAD_OTA_MIRROR_HOSTS', '').lower().split(),
+        )
+    except (KeyError, TypeError, ValueError, OSError, struct.error, zipfile.BadZipFile) as error:
+        options.exit(1, f'OTA manifest: {error}\n')

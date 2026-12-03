@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       OTA_LINK:
-        description: "Put OnePlus OTA link here"
-        required: true
+        description: "OnePlus OTA link for building a ROM"
+        required: false
       DEBUG:
         description: "Debug build (adds -d flag)"
         type: boolean
@@ -23,6 +23,10 @@ on:
         description: Check the OTA certificate in EROFS and keep only the verification report
         type: boolean
         default: false
+      SIGNED_OTA_RELEASE:
+        description: "JSON for a recovery OTA already signed offline. Leave empty to build a ROM."
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -33,6 +37,7 @@ concurrency:
 
 jobs:
   build:
+    if: inputs.SIGNED_OTA_RELEASE == ''
     runs-on: ubuntu-24.04
 
     strategy:
@@ -41,6 +46,15 @@ jobs:
         target: ${{ fromJSON(inputs.TARGET == 'all' && '["c2s","c1s","x1s","y2s","z3s","r8s"]' || format('["{0}"]', inputs.TARGET)) }}
 
     steps:
+      - name: Check ROM build input
+        env:
+          OTA_LINK: ${{ inputs.OTA_LINK }}
+        run: |
+          if [[ -z "$OTA_LINK" ]]; then
+            echo '::error::OTA_LINK is required when building a ROM.'
+            exit 1
+          fi
+
       - name: Check OTA base build options
         if: ${{ inputs.VERIFY_OTA_BASE }}
         env:
@@ -310,6 +324,7 @@ jobs:
         run: |
           descriptor="out/target/$DEVICE/sleepyhead-ota-release.json"
           if [[ ! -f "$descriptor" ]]; then
+            echo "This run built a ROM without a signed Studio release descriptor." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           curl --fail --silent --show-error \
@@ -338,3 +353,42 @@ jobs:
           path: out/target/${{ matrix.target }}/build-info.json
           if-no-files-found: error
           retention-days: 7
+
+  import-signed-ota:
+    if: inputs.SIGNED_OTA_RELEASE != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Import the signed OTA for Studio review
+        env:
+          SIGNED_OTA_RELEASE: ${{ inputs.SIGNED_OTA_RELEASE }}
+          SLEEPYHEAD_OTA_MIRROR_HOSTS: ${{ vars.SLEEPYHEAD_OTA_MIRROR_HOSTS }}
+          SOURCE_REF: ${{ inputs.SOURCE_REF }}
+          TARGET: ${{ inputs.TARGET }}
+          DEBUG: ${{ inputs.DEBUG }}
+          VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
+        run: |
+          if [[ "$TARGET" == all || "$DEBUG" == true || "$VERIFY_OTA_BASE" == true ]]; then
+            echo '::error::Signed OTA import requires one explicit non-DEBUG release target.'
+            exit 1
+          fi
+          work="$(mktemp -d "$RUNNER_TEMP/ota-import.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          printf '%s\n' "$SIGNED_OTA_RELEASE" > "$work/descriptor.json"
+          python3 .github/scripts/export-ota-manifest.py \
+            --target-dir "$work" --signed-descriptor "$work/descriptor.json" \
+            --device "$TARGET" --source "$SOURCE_REF" \
+            --output "$RUNNER_TEMP/studio/sleepyhead-ota-manifest.json"
+          echo "Imported a recovery OTA for $TARGET. Independent verification and approval are required in Studio." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the Studio manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sleepyhead-ota-manifest-${{ inputs.TARGET }}
+          path: ${{ runner.temp }}/studio/sleepyhead-ota-manifest.json
+          if-no-files-found: error
+          retention-days: 14
