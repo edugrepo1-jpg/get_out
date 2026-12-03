@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       OTA_LINK:
-        description: "Put OnePlus OTA link here"
-        required: true
+        description: "OnePlus OTA link for building a ROM"
+        required: false
       DEBUG:
         description: "Debug build (adds -d flag)"
         type: boolean
@@ -19,6 +19,26 @@ on:
         description: Full ROM source commit SHA (required outside DEBUG and for r8s)
         type: string
         default: ''
+      VERIFY_OTA_BASE:
+        description: Check the OTA certificate in EROFS and keep only the verification report
+        type: boolean
+        default: false
+      BUILD_OTA_BASE:
+        description: Build a full ROM with TUF trust and encrypt the ZIP for offline testing
+        type: boolean
+        default: false
+      SIGNED_OTA_RELEASE:
+        description: "JSON for a recovery OTA already signed offline. Leave empty to build a ROM."
+        type: string
+        default: ''
+      OTA_MODEL:
+        description: "Exact Samsung model for an unsigned recovery OTA candidate"
+        type: string
+        default: ''
+      OTA_BASE_REVISION:
+        description: "Full commit SHA of the installed OTA base"
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -29,7 +49,13 @@ concurrency:
 
 jobs:
   build:
+    if: inputs.SIGNED_OTA_RELEASE == ''
     runs-on: ubuntu-24.04
+    env:
+      OTA_MODEL: ${{ inputs.OTA_MODEL }}
+      OTA_BASE_REVISION: ${{ inputs.OTA_BASE_REVISION }}
+      OTA_ROOT_SHA256: ${{ vars.SLEEPYHEAD_OTA_ROOT_SHA256 }}
+      OTA_CANDIDATE_RECIPIENT: ${{ vars.SLEEPYHEAD_OTA_CANDIDATE_RECIPIENT }}
 
     strategy:
       fail-fast: false
@@ -37,6 +63,41 @@ jobs:
         target: ${{ fromJSON(inputs.TARGET == 'all' && '["c2s","c1s","x1s","y2s","z3s","r8s"]' || format('["{0}"]', inputs.TARGET)) }}
 
     steps:
+      - name: Check ROM build input
+        env:
+          OTA_LINK: ${{ inputs.OTA_LINK }}
+          OTA_MODEL: ${{ inputs.OTA_MODEL }}
+          OTA_BASE_REVISION: ${{ inputs.OTA_BASE_REVISION }}
+          TARGET: ${{ inputs.TARGET }}
+          DEBUG: ${{ inputs.DEBUG }}
+          VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
+          BUILD_OTA_BASE: ${{ inputs.BUILD_OTA_BASE }}
+        run: |
+          if [[ -z "$OTA_LINK" ]]; then
+            echo '::error::OTA_LINK is required when building a ROM.'
+            exit 1
+          fi
+          if [[ -n "$OTA_MODEL" || -n "$OTA_BASE_REVISION" ]]; then
+            if [[ -z "$OTA_MODEL" || -z "$OTA_BASE_REVISION" || "$TARGET" == all ||
+                  "$DEBUG" == true || "$VERIFY_OTA_BASE" == true || "$BUILD_OTA_BASE" == true ]]; then
+              echo '::error::A recovery OTA candidate requires one target, its exact model, and its base SHA.'
+              exit 1
+            fi
+          fi
+
+      - name: Check OTA base build options
+        if: ${{ inputs.VERIFY_OTA_BASE || inputs.BUILD_OTA_BASE }}
+        env:
+          DEBUG: ${{ inputs.DEBUG }}
+          TARGET: ${{ inputs.TARGET }}
+          VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
+          BUILD_OTA_BASE: ${{ inputs.BUILD_OTA_BASE }}
+        run: |
+          if [[ "$DEBUG" == true || "$TARGET" == all || "$VERIFY_OTA_BASE" == "$BUILD_OTA_BASE" ]]; then
+            echo '::error::OTA base verification requires one explicit non-DEBUG target.'
+            exit 1
+          fi
+
       - name: Check requested source revision
         if: ${{ !inputs.DEBUG || matrix.target == 'r8s' || inputs.SOURCE_REF != '' }}
         env:
@@ -67,6 +128,28 @@ jobs:
           fi
 
       # First on purpose: the OTA link expires in 10 minutes
+      - name: Checkout the recovery OTA build tool
+        if: ${{ inputs.OTA_MODEL != '' || inputs.VERIFY_OTA_BASE || inputs.BUILD_OTA_BASE }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: ota-workflow
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Check the candidate request and download the pinned OTA root
+        if: inputs.OTA_MODEL != ''
+        env:
+          TARGET: ${{ matrix.target }}
+          SOURCE_REF: ${{ inputs.SOURCE_REF }}
+        run: bash ota-workflow/.github/scripts/recovery-ota-build.sh prepare
+
+      - name: Prepare the pinned TUF root for the base
+        if: ${{ inputs.VERIFY_OTA_BASE || inputs.BUILD_OTA_BASE }}
+        env:
+          TARGET: ${{ matrix.target }}
+          SOURCE_REF: ${{ inputs.SOURCE_REF }}
+        run: bash ota-workflow/.github/scripts/recovery-ota-build.sh prepare-base
+
       - name: Download OnePlus OTA
         env:
           OTA_LINK: ${{ github.event.inputs.OTA_LINK }}
@@ -127,6 +210,7 @@ jobs:
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Add kernel build swap
+        if: ${{ !inputs.VERIFY_OTA_BASE }}
         shell: bash
         run: |
           set -euo pipefail
@@ -200,26 +284,73 @@ jobs:
         run: bash scripts/fetch_large_files.sh
 
       - name: Cache the r8s kernel binaries
-        if: matrix.target == 'r8s'
+        if: ${{ matrix.target == 'r8s' && !inputs.VERIFY_OTA_BASE }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ secrets.ROM_KERNEL_DIRECTORY }}
           key: kernel-r8s-${{ runner.os }}-${{ secrets.ROM_KERNEL_CACHE_KEY }}
 
+      - name: Set up Go for the OTA verifier
+        if: ${{ inputs.OTA_MODEL != '' || inputs.VERIFY_OTA_BASE || inputs.BUILD_OTA_BASE }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: QuantumROM/patches/coloros/ota/tuf-client/go.mod
+          cache: false
+
       - name: Build ROM
+        if: ${{ inputs.OTA_MODEL == '' && !inputs.BUILD_OTA_BASE }}
         env:
           DEBUG: ${{ github.event.inputs.DEBUG }}
+          VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
         run: |
           flags=(-z -k)
-          if [ "$DEBUG" = "true" ]; then
+          if [[ "$VERIFY_OTA_BASE" == true ]]; then
+            flags=(--partition system --ota-tuf-root "$RUNNER_TEMP/sleepyhead-ota-public-root.json" --ota-tuf-sha256 "$OTA_ROOT_SHA256")
+          elif [[ "$DEBUG" == true ]]; then
             flags+=(-d)
           fi
 
           echo "Running: ./build.sh ${{ matrix.target }} erofs ${flags[*]}"
           ./build.sh "${{ matrix.target }}" erofs "${flags[@]}"
 
+      - name: Build and encrypt the unsigned recovery OTA
+        if: inputs.OTA_MODEL != ''
+        env:
+          TARGET: ${{ matrix.target }}
+          SOURCE_REF: ${{ inputs.SOURCE_REF }}
+        run: |
+          sudo apt-get install -y age
+          bash ota-workflow/.github/scripts/recovery-ota-build.sh
+
+      - name: Upload the encrypted candidate for offline signing
+        if: inputs.OTA_MODEL != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sleepyhead-ota-unsigned-${{ matrix.target }}
+          path: ${{ runner.temp }}/ota-candidate/*.zip.age
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build and encrypt the full OTA base
+        if: inputs.BUILD_OTA_BASE
+        env:
+          TARGET: ${{ matrix.target }}
+          SOURCE_REF: ${{ inputs.SOURCE_REF }}
+        run: |
+          sudo apt-get install -y age
+          bash ota-workflow/.github/scripts/recovery-ota-build.sh base
+
+      - name: Upload the encrypted OTA base
+        if: inputs.BUILD_OTA_BASE
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sleepyhead-ota-base-${{ matrix.target }}
+          path: ${{ runner.temp }}/ota-base/*.zip.age
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Prepare r8s release artifacts
-        if: matrix.target == 'r8s'
+        if: ${{ matrix.target == 'r8s' && !inputs.VERIFY_OTA_BASE && !inputs.BUILD_OTA_BASE && inputs.OTA_MODEL == '' }}
         env:
           ROM_DIRECTORY: ${{ secrets.ROM_OUTPUT_DIRECTORY }}
           KERNEL_DIRECTORY: ${{ secrets.ROM_KERNEL_DIRECTORY }}
@@ -232,7 +363,7 @@ jobs:
             --output "$RUNNER_TEMP/rom-release"
 
       - name: Upload r8s kernel and checksums
-        if: matrix.target == 'r8s'
+        if: ${{ matrix.target == 'r8s' && !inputs.VERIFY_OTA_BASE && !inputs.BUILD_OTA_BASE && inputs.OTA_MODEL == '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: GmKernel-r8s
@@ -244,6 +375,7 @@ jobs:
           retention-days: 7
 
       - name: Upload zips to Gofile
+        if: ${{ !inputs.VERIFY_OTA_BASE && !inputs.BUILD_OTA_BASE && inputs.OTA_MODEL == '' }}
         env:
           TARGET_DIR: out/target/${{ matrix.target }}
         run: |
@@ -283,13 +415,14 @@ jobs:
           exit $failed
 
       - name: Prepare OTA manifest for Studio
-        if: ${{ !inputs.DEBUG }}
+        if: ${{ !inputs.DEBUG && !inputs.VERIFY_OTA_BASE && !inputs.BUILD_OTA_BASE && inputs.OTA_MODEL == '' }}
         id: ota_manifest
         env:
           DEVICE: ${{ matrix.target }}
         run: |
           descriptor="out/target/$DEVICE/sleepyhead-ota-release.json"
           if [[ ! -f "$descriptor" ]]; then
+            echo "This run built a ROM without a signed Studio release descriptor." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           curl --fail --silent --show-error \
@@ -306,6 +439,58 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: sleepyhead-ota-manifest-${{ matrix.target }}
+          path: ${{ runner.temp }}/studio/sleepyhead-ota-manifest.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload the OTA base verification report
+        if: ${{ inputs.VERIFY_OTA_BASE || inputs.BUILD_OTA_BASE }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ota-base-verification-${{ matrix.target }}
+          path: out/target/${{ matrix.target }}/build-info.json
+          if-no-files-found: error
+          retention-days: 7
+
+  import-signed-ota:
+    if: inputs.SIGNED_OTA_RELEASE != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Import the signed OTA for Studio review
+        env:
+          SIGNED_OTA_RELEASE: ${{ inputs.SIGNED_OTA_RELEASE }}
+          SLEEPYHEAD_OTA_MIRROR_HOSTS: ${{ vars.SLEEPYHEAD_OTA_MIRROR_HOSTS }}
+          SOURCE_REF: ${{ inputs.SOURCE_REF }}
+          TARGET: ${{ inputs.TARGET }}
+          DEBUG: ${{ inputs.DEBUG }}
+          VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
+          BUILD_OTA_BASE: ${{ inputs.BUILD_OTA_BASE }}
+          OTA_MODEL: ${{ inputs.OTA_MODEL }}
+          OTA_BASE_REVISION: ${{ inputs.OTA_BASE_REVISION }}
+        run: |
+          if [[ "$TARGET" == all || "$DEBUG" == true || "$VERIFY_OTA_BASE" == true ||
+                "$BUILD_OTA_BASE" == true || -n "$OTA_MODEL" || -n "$OTA_BASE_REVISION" ]]; then
+            echo '::error::Signed OTA import requires one explicit non-DEBUG release target.'
+            exit 1
+          fi
+          work="$(mktemp -d "$RUNNER_TEMP/ota-import.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          printf '%s\n' "$SIGNED_OTA_RELEASE" > "$work/descriptor.json"
+          python3 .github/scripts/export-ota-manifest.py \
+            --target-dir "$work" --signed-descriptor "$work/descriptor.json" \
+            --device "$TARGET" --source "$SOURCE_REF" \
+            --output "$RUNNER_TEMP/studio/sleepyhead-ota-manifest.json"
+          echo "Imported a recovery OTA for $TARGET. Independent verification and approval are required in Studio." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the Studio manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sleepyhead-ota-manifest-${{ inputs.TARGET }}
           path: ${{ runner.temp }}/studio/sleepyhead-ota-manifest.json
           if-no-files-found: error
           retention-days: 14
