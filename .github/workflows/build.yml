@@ -113,6 +113,7 @@ jobs:
           fi
 
       - name: Check private source access configuration
+        id: rom-source
         env:
           GH_AUTH: ${{ secrets.GH_AUTH }}
           SOURCE_REPOSITORY: ${{ secrets.ROM_SOURCE_REPOSITORY }}
@@ -122,10 +123,20 @@ jobs:
             echo '::error::Configure a identidade de leitura da source antes de iniciar a build.'
             exit 1
           fi
-          if [[ -n "$SOURCE_APP" && "${SOURCE_REPOSITORY,,}" != "at30c/coloros17-exynos990" ]]; then
-            echo '::error::O aplicativo de leitura é limitado à source privada aprovada.'
-            exit 1
-          fi
+          case "${SOURCE_REPOSITORY,,}" in
+            at30c/coloros17-exynos990)
+              echo 'owner=At30c' >> "$GITHUB_OUTPUT"
+              echo 'repository=ColorOS17-Exynos990' >> "$GITHUB_OUTPUT"
+              ;;
+            edugrepo1-jpg/coloros17-source-temporary)
+              echo 'owner=edugrepo1-jpg' >> "$GITHUB_OUTPUT"
+              echo 'repository=coloros17-source-temporary' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo '::error::A source não corresponde ao repositório original ou ao fork privado aprovado.'
+              exit 1
+              ;;
+          esac
 
       - name: Authorize read-only ROM checkout
         if: vars.ROM_SOURCE_APP_CLIENT_ID != ''
@@ -134,8 +145,8 @@ jobs:
         with:
           client-id: ${{ vars.ROM_SOURCE_APP_CLIENT_ID }}
           private-key: ${{ secrets.ROM_SOURCE_APP_PRIVATE_KEY }}
-          owner: At30c
-          repositories: ColorOS17-Exynos990
+          owner: ${{ steps.rom-source.outputs.owner }}
+          repositories: ${{ steps.rom-source.outputs.repository }}
           permission-contents: read
 
       - name: Checkout private source
@@ -307,14 +318,29 @@ jobs:
         with:
           client-id: ${{ vars.ROM_SOURCE_APP_CLIENT_ID }}
           private-key: ${{ secrets.ROM_SOURCE_APP_PRIVATE_KEY }}
-          owner: At30c
-          repositories: ColorOS17-Exynos990
+          owner: ${{ steps.rom-source.outputs.owner }}
+          repositories: ${{ steps.rom-source.outputs.repository }}
           permission-contents: read
 
       - name: Download large files
         env:
           GH_TOKEN: ${{ steps.rom-assets.outputs.token || secrets.GH_AUTH }}
-        run: bash scripts/fetch_large_files.sh
+          FIRMWARE_REPOSITORY: ${{ steps.rom-source.outputs.owner }}/${{ steps.rom-source.outputs.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "$FIRMWARE_REPOSITORY" == edugrepo1-jpg/coloros17-source-temporary ]]; then
+            # GitHub private forks preserve commits but do not copy Release assets.
+            # Restore the tracked manifest before the build starts.
+            git ls-files --error-unmatch large-files.json > /dev/null
+            recovery_manifest=$(mktemp "$RUNNER_TEMP/large-files.XXXXXX.json")
+            cp -- large-files.json "$recovery_manifest"
+            trap 'mv -- "$recovery_manifest" large-files.json' EXIT
+            jq -e --arg repo "$FIRMWARE_REPOSITORY" '
+              if .repository == "At30c/ColorOS17-Exynos990" then .repository = $repo
+              else error("Unexpected upstream release repository") end
+            ' "$recovery_manifest" > large-files.json
+          fi
+          bash scripts/fetch_large_files.sh
 
       - name: Cache the r8s kernel binaries
         if: ${{ matrix.target == 'r8s' && !inputs.VERIFY_OTA_BASE }}
