@@ -50,6 +50,7 @@ concurrency:
 jobs:
   build:
     if: inputs.SIGNED_OTA_RELEASE == ''
+    environment: rom-source
     runs-on: ubuntu-24.04
     env:
       OTA_MODEL: ${{ inputs.OTA_MODEL }}
@@ -111,18 +112,34 @@ jobs:
         env:
           GH_AUTH: ${{ secrets.GH_AUTH }}
           SOURCE_REPOSITORY: ${{ secrets.ROM_SOURCE_REPOSITORY }}
+          SOURCE_APP: ${{ vars.ROM_SOURCE_APP_CLIENT_ID }}
         run: |
-          if [[ -z "$GH_AUTH" || -z "$SOURCE_REPOSITORY" ]]; then
-            echo '::error::Configure the read-only ROM source credential before running this build.'
+          if [[ -z "$SOURCE_REPOSITORY" || ( -z "$SOURCE_APP" && -z "$GH_AUTH" ) ]]; then
+            echo '::error::Configure a identidade de leitura da source antes de iniciar a build.'
             exit 1
           fi
+          if [[ -n "$SOURCE_APP" && "${SOURCE_REPOSITORY,,}" != "at30c/coloros17-exynos990" ]]; then
+            echo '::error::O aplicativo de leitura é limitado à source privada aprovada.'
+            exit 1
+          fi
+
+      - name: Authorize read-only ROM checkout
+        if: vars.ROM_SOURCE_APP_CLIENT_ID != ''
+        id: rom-checkout
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.ROM_SOURCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ROM_SOURCE_APP_PRIVATE_KEY }}
+          owner: At30c
+          repositories: ColorOS17-Exynos990
+          permission-contents: read
 
       - name: Checkout private source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ secrets.ROM_SOURCE_REPOSITORY }}
           ref: ${{ inputs.SOURCE_REF }}
-          token: ${{ secrets.GH_AUTH }}
+          token: ${{ steps.rom-checkout.outputs.token || secrets.GH_AUTH }}
           submodules: 'recursive'
           persist-credentials: false
 
@@ -279,15 +296,20 @@ jobs:
           path: out/cache/r8s/hub-toolchain
           key: r8s-hub-compilers-${{ runner.os }}-${{ hashFiles('QuantumROM/targets/r8s/compat/hub/toolchain.lock.json') }}
 
-      - name: Set up GH login
-        env:
-          GH_AUTH: ${{ secrets.GH_AUTH }}
-        run: |
-          echo "$GH_AUTH" | gh auth login --with-token
-          gh auth setup-git
-          gh auth status
+      - name: Authorize read-only firmware release downloads
+        if: vars.ROM_SOURCE_APP_CLIENT_ID != ''
+        id: rom-assets
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.ROM_SOURCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ROM_SOURCE_APP_PRIVATE_KEY }}
+          owner: At30c
+          repositories: ColorOS17-Exynos990
+          permission-contents: read
 
       - name: Download large files
+        env:
+          GH_TOKEN: ${{ steps.rom-assets.outputs.token || secrets.GH_AUTH }}
         run: bash scripts/fetch_large_files.sh
 
       - name: Cache the r8s kernel binaries
