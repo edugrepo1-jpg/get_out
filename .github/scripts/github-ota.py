@@ -12,7 +12,7 @@ import zipfile
 
 PART_BYTES = 1900 * 1024 * 1024
 BUFFER = 1024 * 1024
-REPOSITORY = 'miguelbarretoo/get_out'
+REPOSITORY = 'edugrepo1-jpg/get_out'
 
 
 def gh_json(*args):

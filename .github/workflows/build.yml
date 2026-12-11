@@ -107,6 +107,16 @@ jobs:
             exit 1
           fi
 
+      - name: Check private source access configuration
+        env:
+          GH_AUTH: ${{ secrets.GH_AUTH }}
+          SOURCE_REPOSITORY: ${{ secrets.ROM_SOURCE_REPOSITORY }}
+        run: |
+          if [[ -z "$GH_AUTH" || -z "$SOURCE_REPOSITORY" ]]; then
+            echo '::error::Configure the read-only ROM source credential before running this build.'
+            exit 1
+          fi
+
       - name: Checkout private source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -284,8 +294,8 @@ jobs:
         if: ${{ matrix.target == 'r8s' && !inputs.VERIFY_OTA_BASE }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ${{ secrets.ROM_KERNEL_DIRECTORY }}
-          key: kernel-r8s-${{ runner.os }}-${{ secrets.ROM_KERNEL_CACHE_KEY }}
+          path: out/kernel/r8s
+          key: kernel-r8s-${{ runner.os }}-${{ inputs.SOURCE_REF }}
 
       - name: Set up Go for the OTA verifier
         if: ${{ inputs.OTA_MODEL != '' || inputs.VERIFY_OTA_BASE || inputs.BUILD_OTA_BASE }}
@@ -349,8 +359,8 @@ jobs:
       - name: Prepare r8s release artifacts
         if: ${{ matrix.target == 'r8s' && !inputs.VERIFY_OTA_BASE && !inputs.BUILD_OTA_BASE && inputs.OTA_MODEL == '' }}
         env:
-          ROM_DIRECTORY: ${{ secrets.ROM_OUTPUT_DIRECTORY }}
-          KERNEL_DIRECTORY: ${{ secrets.ROM_KERNEL_DIRECTORY }}
+          ROM_DIRECTORY: out/target/r8s
+          KERNEL_DIRECTORY: out/kernel/r8s
         run: |
           curl --fail --silent --show-error --location \
             "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/scripts/export-artifacts.py" \

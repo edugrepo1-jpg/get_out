@@ -1,0 +1,72 @@
+name: Report verified OTA manifests to Studio
+on:
+  workflow_run:
+    workflows: ["Build ColorOS 17 Port"]
+    types: [completed]
+    branches: [main]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  report:
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: studio-reporter
+    steps:
+      - name: Forward the small Actions-signed archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          STUDIO_SECRET: ${{ secrets.STUDIO_GITHUB_WEBHOOK_SECRET }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import hmac
+          import json
+          import os
+          import re
+          import subprocess
+          import time
+          import urllib.error
+          import urllib.request
+
+          repo = 'edugrepo1-jpg/get_out'
+          run = int(os.environ['RUN_ID'])
+          endpoint = 'https://sleepyheadproject.pages.dev/hooks/studio/github'
+          listing = subprocess.check_output(
+              ['gh', 'api', f'repos/{repo}/actions/runs/{run}/artifacts?per_page=100'],
+              timeout=30,
+          )
+          allowed = re.compile(r'sleepyhead-ota-manifest-(x1s|y2s|z3s|c1s|c2s|r8s)')
+          for artifact in json.loads(listing)['artifacts']:
+              match = allowed.fullmatch(artifact['name'])
+              if not match or artifact['expired'] or not 0 < artifact['size_in_bytes'] <= 65536:
+                  continue
+              asset = int(artifact['id'])
+              archive = subprocess.check_output(
+                  ['gh', 'api', f'repos/{repo}/actions/artifacts/{asset}/zip'], timeout=30
+              )
+              if len(archive) > 65536:
+                  raise ValueError('OTA manifest ZIP exceeded its limit')
+              payload = json.dumps({
+                  'repository': {'full_name': repo}, 'run': run,
+                  'device': match.group(1), 'archive': base64.b64encode(archive).decode(),
+              }).encode()
+              signature = hmac.new(os.environ['STUDIO_SECRET'].encode(), payload, hashlib.sha256).hexdigest()
+              for attempt in range(3):
+                  request = urllib.request.Request(endpoint, data=payload, headers={
+                      'Content-Type': 'application/json', 'X-GitHub-Event': 'studio_manifest',
+                      'X-Hub-Signature-256': 'sha256=' + signature,
+                  })
+                  try:
+                      with urllib.request.urlopen(request, timeout=30) as result:
+                          if result.status != 202:
+                              raise ValueError('The Studio did not accept the verified manifest')
+                      break
+                  except urllib.error.HTTPError as error:
+                      if attempt == 2 or error.code not in (429, 502, 503, 504):
+                          raise
+                      time.sleep(3 ** (attempt + 1))
+          PY
