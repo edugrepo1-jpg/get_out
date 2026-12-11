@@ -1,6 +1,29 @@
 # Importar OTA assinada para o Studio
 
-O workflow **Build ColorOS 17 Port** tem dois caminhos. O build normal recebe o link da OTA OnePlus e continua gerando a ROM. A importação recebe o ZIP Sleepyhead já assinado na estação offline e gera o manifesto pequeno que o Studio consulta pelo GitHub.
+### Enviar um ZIP assinado ao Studio via GitHub Releases
+
+Faça a assinatura Android na estação autorizada. Use o ZIP assinado da execução que
+gerou o artefato `sleepyhead-ota-unsigned-<aparelho>` e os fatos autenticados
+`sleepyhead-ota-candidate-facts-<aparelho>-<tentativa>`. A estação precisa do
+`gh`, do OpenSSL e de uma credencial `GH_TOKEN` restrita a este repositório, com
+`Contents: write` e `Actions: write` para criar o rascunho e iniciar a importação.
+
+```sh
+python3 .github/scripts/signed-ota-intake.py submit \
+  --run ID_DA_BUILD --device r8s --package /estacao/Aurora-assinada.zip \
+  --version 17.1 --notes /estacao/changelog.txt
+```
+
+O envio usa a data e a sequência do timestamp da build, salvo sequência informada
+com `--sequence`. A versão usa o prefixo do commit quando `--version` fica vazio.
+As partes têm até 1900 MiB. O comando verifica o certificado e os bytes originais
+do ZIP, salva uma Release privada e roda somente a importação do manifesto.
+O Studio recebe a proposta com vínculo à build original. A liberação segue pela
+Bancada, com a verificação independente e a passkey. A chave Android fica na estação.
+
+## Importação por dois espelhos
+
+A importação antiga por dois espelhos usa `SIGNED_OTA_RELEASE`. Use esse fluxo apenas para pacotes mantidos nesses espelhos.
 
 1. Gere o candidato no repositório da ROM com o modelo exato e o commit da build-base. Assine o ZIP offline e use os mesmos bytes nos dois espelhos.
 2. Configure a variável do repositório `SLEEPYHEAD_OTA_MIRROR_HOSTS` com os nomes DNS exatos, separados por espaços. Inclua os endereços que hospedam os ZIPs e as assinaturas separadas.

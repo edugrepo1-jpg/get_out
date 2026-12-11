@@ -91,7 +91,7 @@ def import_signed_recovery(target, info, allowed_hosts):
     size, expected = info['size'], info['sha256']
     if type(size) is not int or not 0 < size <= MAX_PACKAGE or not re.fullmatch(r'[0-9a-f]{64}', expected):
         raise ValueError('Signed import requires the final ZIP byte size and SHA-256')
-    mirrors = [] if github_stage else info['mirrors']
+    mirrors = info['mirrors']
     if len(mirrors) != 2 or len({approved_url(mirror['url']) for mirror in mirrors}) != 2:
         raise ValueError('Signed import requires two independent mirrors')
     if any(approved_url(mirror[key]) not in allowed_hosts for mirror in mirrors for key in ('url', 'signature')):

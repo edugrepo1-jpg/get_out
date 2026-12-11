@@ -39,6 +39,10 @@ on:
         description: "Full commit SHA of the installed OTA base"
         type: string
         default: ''
+      STAGED_RELEASE_ID:
+        description: "Private Release draft produced by the recovery signing station"
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -49,7 +53,7 @@ concurrency:
 
 jobs:
   build:
-    if: inputs.SIGNED_OTA_RELEASE == ''
+    if: inputs.SIGNED_OTA_RELEASE == '' && inputs.STAGED_RELEASE_ID == ''
     environment: rom-source
     runs-on: ubuntu-24.04
     env:
@@ -360,6 +364,28 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Record the immutable recovery candidate facts
+        if: inputs.OTA_MODEL != '' && github.ref == 'refs/heads/main'
+        env:
+          TARGET: ${{ matrix.target }}
+          SOURCE_REF: ${{ inputs.SOURCE_REF }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=("out/target/$TARGET/"*_UNSIGNED.zip)
+          (( ${#packages[@]} == 1 ))
+          python3 ota-workflow/.github/scripts/signed-ota-intake.py record \
+            "${packages[0]}" "$RUNNER_TEMP/ota-candidate-facts/candidate.json"
+
+      - name: Upload the candidate facts for the signing station
+        if: inputs.OTA_MODEL != '' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sleepyhead-ota-candidate-facts-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ota-candidate-facts/candidate.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Build and encrypt the full OTA base
         if: inputs.BUILD_OTA_BASE
         env:
@@ -500,7 +526,7 @@ jobs:
           retention-days: 7
 
   import-signed-ota:
-    if: inputs.SIGNED_OTA_RELEASE != ''
+    if: inputs.SIGNED_OTA_RELEASE != '' && inputs.STAGED_RELEASE_ID == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -545,10 +571,43 @@ jobs:
           retention-days: 14
 
 
+  import-staged-release:
+    name: Import signed OTA (${{ inputs.TARGET }})
+    if: github.ref == 'refs/heads/main' && inputs.STAGED_RELEASE_ID != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Read signed Recovery Release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ inputs.STAGED_RELEASE_ID }}
+          DEVICE: ${{ inputs.TARGET }}
+          LEGACY_DESCRIPTOR: ${{ inputs.SIGNED_OTA_RELEASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]{0,15}$ && -z "$LEGACY_DESCRIPTOR" ]]
+          python3 .github/scripts/signed-ota-intake.py relay --release "$RELEASE_ID" \
+            --device "$DEVICE" --output "$RUNNER_TEMP/studio/sleepyhead-ota-manifest.json"
+      - name: Upload the Studio manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sleepyhead-ota-manifest-${{ inputs.TARGET }}
+          path: ${{ runner.temp }}/studio/sleepyhead-ota-manifest.json
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
   stage-github-ota:
     name: Prepare draft GitHub Releases
     needs: build
-    if: ${{ success() && github.ref == 'refs/heads/main' && !inputs.DEBUG && !inputs.VERIFY_OTA_BASE && !inputs.BUILD_OTA_BASE && inputs.OTA_MODEL == '' && inputs.SIGNED_OTA_RELEASE == '' }}
+    if: ${{ success() && github.ref == 'refs/heads/main' && !inputs.DEBUG && !inputs.VERIFY_OTA_BASE && !inputs.BUILD_OTA_BASE && inputs.OTA_MODEL == '' && inputs.SIGNED_OTA_RELEASE == '' && inputs.STAGED_RELEASE_ID == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: ota-staging

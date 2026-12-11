@@ -19,27 +19,34 @@ def gh_json(*args):
     return json.loads(subprocess.check_output(['gh', 'api', *args]))
 
 
-def release_parts(package, directory, part_bytes=PART_BYTES):
-    parts = []
+def release_parts(package, directory, identity, part_bytes=PART_BYTES):
     digest = hashlib.sha256()
+    total = 0
+    number = 0
     with package.open('rb') as source:
-        total = 0
         while chunk := source.read(min(part_bytes, BUFFER)):
-            path = directory / f'ota.zip.part-{len(parts) + 1:03d}'
+            number += 1
+            path = directory / f'ota.zip.part-{number:03d}'
             part_hash = hashlib.sha256()
             size = 0
-            with path.open('xb') as output:
-                while chunk:
-                    output.write(chunk)
-                    digest.update(chunk)
-                    part_hash.update(chunk)
-                    size += len(chunk)
-                    if size == part_bytes:
-                        break
-                    chunk = source.read(min(part_bytes - size, BUFFER))
-            parts.append((path, size, part_hash.hexdigest()))
-            total += size
-    return parts, total, digest.hexdigest()
+            try:
+                with path.open('xb') as output:
+                    while chunk:
+                        output.write(chunk)
+                        digest.update(chunk)
+                        part_hash.update(chunk)
+                        size += len(chunk)
+                        if size == part_bytes:
+                            break
+                        chunk = source.read(min(part_bytes - size, BUFFER))
+                total += size
+                if total > identity['size']:
+                    raise ValueError('The package grew during staging')
+                yield path, size, part_hash.hexdigest()
+            finally:
+                path.unlink(missing_ok=True)
+    if (total, digest.hexdigest()) != (identity['size'], identity['sha256']):
+        raise ValueError('The package changed during staging')
 
 
 def verify_identity(package, identity, model):
@@ -97,16 +104,24 @@ def stage(package, target, input_manifest, registry_path, output):
     if model not in identities[target]:
         raise ValueError('The ZIP hardware model is not registered for this device')
     verify_identity(package, identity, model)
+    stage_release(package, identity, model, workflow)
+    output.write_text(json.dumps(manifest, ensure_ascii=False) + '\n', encoding='utf-8')
+
+
+def stage_release(package, identity, model, workflow):
+    target = identity['codename']
     tag = f'sleepyhead-ota-{target}-{identity["sequence"]}-{identity["sha256"]}'
+    with package.open('rb') as stream:
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        size = os.fstat(stream.fileno()).st_size
+    if (size, digest) != (identity['size'], identity['sha256']):
+        raise ValueError('The package differs from the build manifest')
+    release = draft_for(tag, workflow, f'{target} · {identity["version"]}')
+    endpoint = f'repos/{REPOSITORY}/releases/{release["id"]}/assets'
+    assets = {asset['name']: asset for asset in gh_json(endpoint)}
+    official = []
     with tempfile.TemporaryDirectory(prefix='sleepyhead-ota-parts-') as temporary:
-        parts, size, digest = release_parts(package, Path(temporary))
-        if (size, digest) != (identity['size'], identity['sha256']):
-            raise ValueError('The package differs from the build manifest')
-        release = draft_for(tag, workflow, f'{target} · {identity["version"]}')
-        endpoint = f'repos/{REPOSITORY}/releases/{release["id"]}/assets'
-        assets = {asset['name']: asset for asset in gh_json(endpoint)}
-        official = []
-        for path, part_size, part_hash in parts:
+        for path, part_size, part_hash in release_parts(package, Path(temporary), identity):
             if path.name not in assets:
                 url = f'https://uploads.github.com/repos/{REPOSITORY}/releases/{release["id"]}/assets?name={path.name}'
                 headers = 'Authorization: Bearer ' + os.environ['GH_TOKEN'] + '\nContent-Type: application/octet-stream\n'
@@ -122,7 +137,7 @@ def stage(package, target, input_manifest, registry_path, output):
             official.append({'asset': asset['id'], 'size': part_size, 'sha256': part_hash})
     identity['mirrors'] = []
     identity['github'] = {'model': model, 'releaseId': release['id'], 'parts': official}
-    output.write_text(json.dumps(manifest, ensure_ascii=False) + '\n', encoding='utf-8')
+    return release['id']
 
 
 if __name__ == '__main__':
