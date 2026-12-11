@@ -613,4 +613,3 @@ jobs:
           path: ${{ runner.temp }}/ota-manifests/r8s/sleepyhead-ota-manifest.json
           retention-days: 14
           if-no-files-found: error
-

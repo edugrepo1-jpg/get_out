@@ -82,6 +82,8 @@ def stage(package, target, input_manifest, registry_path, output):
     workflow = manifest['workflowCommit']
     identities = {row['codename']: row['models'] for row in json.loads(registry_path.read_text())}
     if (os.environ['GITHUB_REPOSITORY'] != REPOSITORY or os.environ['GITHUB_REF'] != 'refs/heads/main'
+            or manifest['schema'] != 1 or manifest['run'] != int(os.environ['GITHUB_RUN_ID'])
+            or manifest['attempt'] != int(os.environ['GITHUB_RUN_ATTEMPT']) or workflow != os.environ['GITHUB_SHA']
             or target not in identities or target != identity['codename']
             or identity['format'] != 'recovery' or not re.fullmatch('[0-9a-f]{40}', workflow)
             or type(identity['sequence']) is not int or not 0 < identity['sequence'] <= 9007199254740991
