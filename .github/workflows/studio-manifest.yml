@@ -40,6 +40,11 @@ jobs:
               timeout=30,
           )
           allowed = re.compile(r'sleepyhead-ota-manifest-(x1s|y2s|z3s|c1s|c2s|r8s)')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, request, response, code, message, headers, new_url):
+                  return None
+
+          sender = urllib.request.build_opener(NoRedirect())
           for artifact in json.loads(listing)['artifacts']:
               match = allowed.fullmatch(artifact['name'])
               if not match or artifact['expired'] or not 0 < artifact['size_in_bytes'] <= 65536:
@@ -58,10 +63,11 @@ jobs:
               for attempt in range(3):
                   request = urllib.request.Request(endpoint, data=payload, headers={
                       'Content-Type': 'application/json', 'X-GitHub-Event': 'studio_manifest',
+                      'User-Agent': 'Sleepyhead-OTA-Reporter/1.0',
                       'X-Hub-Signature-256': 'sha256=' + signature,
                   })
                   try:
-                      with urllib.request.urlopen(request, timeout=30) as result:
+                      with sender.open(request, timeout=30) as result:
                           if result.status != 202:
                               raise ValueError('The Studio did not accept the verified manifest')
                       break
