@@ -17,10 +17,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 RECOVERY_DESCRIPTOR = 'META-INF/com/android/sleepyhead-recovery.json'
 MAX_DESCRIPTOR = 24000
 MAX_PACKAGE = 16 * 1024 ** 3
-MODELS = {
-    'x1s': {'SM-G980F', 'SM-G981B'}, 'z3s': {'SM-G988B'}, 'y2s': {'SM-G985F', 'SM-G986B'},
-    'c2s': {'SM-N985F', 'SM-N986B'}, 'r8s': {'SM-G780F'}, 'c1s': {'SM-N980F', 'SM-N981B'},
-}
+REGISTRY = Path(__file__).resolve().parents[1] / 'ota' / 'devices.json'
+MODELS = {entry['codename']: set(entry['models']) for entry in json.loads(REGISTRY.read_text())}
 
 
 def check_recovery(package, archive, facts, device, revision):
@@ -93,7 +91,7 @@ def import_signed_recovery(target, info, allowed_hosts):
     size, expected = info['size'], info['sha256']
     if type(size) is not int or not 0 < size <= MAX_PACKAGE or not re.fullmatch(r'[0-9a-f]{64}', expected):
         raise ValueError('Signed import requires the final ZIP byte size and SHA-256')
-    mirrors = info['mirrors']
+    mirrors = [] if github_stage else info['mirrors']
     if len(mirrors) != 2 or len({approved_url(mirror['url']) for mirror in mirrors}) != 2:
         raise ValueError('Signed import requires two independent mirrors')
     if any(approved_url(mirror[key]) not in allowed_hosts for mirror in mirrors for key in ('url', 'signature')):
@@ -117,7 +115,7 @@ def import_signed_recovery(target, info, allowed_hosts):
         partial.replace(package)
 
 
-def export(target, device, revision, output, run, attempt, workflow, *, signed_descriptor=None, allowed_hosts=()):
+def export(target, device, revision, output, run, attempt, workflow, *, signed_descriptor=None, allowed_hosts=(), github_stage=False):
     descriptor = target / 'sleepyhead-ota-release.json' if signed_descriptor is None else signed_descriptor
     info = read_descriptor(descriptor)
     ota_format = info['format']
@@ -154,15 +152,14 @@ def export(target, device, revision, output, run, attempt, workflow, *, signed_d
     version = info['version']
     sequence = info['sequence']
     changelog = info['changelog']
-    mirrors = info['mirrors']
+    mirrors = [] if github_stage else info['mirrors']
     build_date = date.fromisoformat(info['date'])
     if (
         not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}', version)
         or type(sequence) is not int or not 1 <= sequence <= 9007199254740991
         or not 1 <= len(changelog) <= 24
         or not all(isinstance(line, str) and 1 <= len(line.strip()) <= 240 for line in changelog)
-        or len(mirrors) != 2
-        or len({approved_url(mirror['url']) for mirror in mirrors}) != 2
+        or (not github_stage and (len(mirrors) != 2 or len({approved_url(mirror['url']) for mirror in mirrors}) != 2))
     ):
         raise ValueError('OTA descriptor data is invalid')
     for mirror in mirrors:
@@ -184,6 +181,7 @@ def export(target, device, revision, output, run, attempt, workflow, *, signed_d
         raise ValueError('OTA manifest exceeds maximum size')
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(body + '\n', encoding='utf-8')
+    return package
 
 
 if __name__ == '__main__':
@@ -193,13 +191,18 @@ if __name__ == '__main__':
     options.add_argument('--source', required=True)
     options.add_argument('--output', type=Path, required=True)
     options.add_argument('--signed-descriptor', type=Path)
+    options.add_argument('--github-stage', action='store_true')
+    options.add_argument('--package-path', type=Path)
     args = options.parse_args()
     try:
-        export(
+        package = export(
             args.target_dir, args.device, args.source, args.output,
             int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT']), os.environ['GITHUB_SHA'],
             signed_descriptor=args.signed_descriptor,
             allowed_hosts=os.environ.get('SLEEPYHEAD_OTA_MIRROR_HOSTS', '').lower().split(),
+            github_stage=args.github_stage,
         )
+        if args.package_path is not None:
+            args.package_path.write_text(str(package), encoding="utf-8")
     except (KeyError, TypeError, ValueError, OSError, struct.error, zipfile.BadZipFile) as error:
         options.exit(1, f'OTA manifest: {error}\n')
