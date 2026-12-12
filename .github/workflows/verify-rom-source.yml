@@ -1,0 +1,92 @@
+name: Verify private ROM source access
+on:
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: Private repository to check
+        type: choice
+        options:
+          - edugrepo1-jpg/coloros17-source-temporary
+          - At30c/ColorOS17-Exynos990
+        required: true
+      source_branch:
+        description: Branch to check in the private source
+        type: string
+        default: codex/ota-github-releases-client
+        required: true
+permissions: {}
+jobs:
+  source-access:
+    if: github.repository == 'edugrepo1-jpg/get_out' && github.ref == 'refs/heads/main'
+    environment: rom-source
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Authorize the selected source
+        if: vars.ROM_SOURCE_APP_CLIENT_ID != ''
+        id: rom-source
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.ROM_SOURCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ROM_SOURCE_APP_PRIVATE_KEY }}
+          owner: ${{ inputs.source_repository == 'At30c/ColorOS17-Exynos990' && 'At30c' || 'edugrepo1-jpg' }}
+          repositories: ${{ inputs.source_repository == 'At30c/ColorOS17-Exynos990' && 'ColorOS17-Exynos990' || 'coloros17-source-temporary' }}
+          permission-contents: read
+      - name: Verify Git access and the firmware Release
+        env:
+          GH_TOKEN: ${{ steps.rom-source.outputs.token || secrets.GH_AUTH }}
+          SOURCE_REPOSITORY: ${{ inputs.source_repository }}
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+          GIT_TERMINAL_PROMPT: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$SOURCE_REPOSITORY" in
+            At30c/ColorOS17-Exynos990|edugrepo1-jpg/coloros17-source-temporary) ;;
+            *) echo 'Source repository is outside the allowlist.' >&2; exit 1 ;;
+          esac
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo '::error::O ambiente rom-source precisa do segredo GH_AUTH ou do GitHub App de leitura.'
+            exit 1
+          fi
+          git check-ref-format "refs/heads/$SOURCE_BRANCH"
+          export GH_CONFIG_DIR="$(mktemp -d)"
+          trap 'rm -rf "$GH_CONFIG_DIR"' EXIT
+          gh auth setup-git
+          commit="$(git ls-remote --exit-code "https://github.com/$SOURCE_REPOSITORY.git" "refs/heads/$SOURCE_BRANCH" | cut -f1)"
+          gh api -X GET "repos/$SOURCE_REPOSITORY/contents/large-files.json" -f ref="$commit" --jq .content | base64 -d > "$GH_CONFIG_DIR/large-files.json"
+          python3 - "$GH_CONFIG_DIR/large-files.json" <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+
+          repo = os.environ['SOURCE_REPOSITORY']
+          manifest = json.loads(Path(sys.argv[1]).read_text())
+          if manifest['repository'] != 'At30c/ColorOS17-Exynos990' or manifest['release'] != 'large-files-v1':
+              raise ValueError('Unexpected firmware manifest origin')
+          release = json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/releases/tags/large-files-v1']))
+          if release['draft'] or release['prerelease']:
+              raise ValueError('Firmware Release is not finalized')
+          assets = {asset['name']: asset for asset in release['assets']}
+          files = manifest['files']
+          if not files or len({item['asset'] for item in files}) != len(files):
+              raise ValueError('Duplicate or missing firmware entries')
+          for item in files:
+              asset = assets[item['asset']]
+              if (asset['state'], asset['size'], asset['digest']) != ('uploaded', item['size'], 'sha256:' + item['sha256']):
+                  raise ValueError('Firmware entry differs from the source manifest: ' + item['asset'])
+          sample = min(files, key=lambda item: item['size'])
+          with tempfile.TemporaryDirectory() as target:
+              subprocess.run(['gh', 'release', 'download', 'large-files-v1', '--repo', repo,
+                              '--pattern', sample['asset'], '--dir', target], check=True)
+              path = Path(target) / sample['asset']
+              with path.open('rb') as file:
+                  digest = hashlib.file_digest(file, 'sha256').hexdigest()
+              if path.stat().st_size != sample['size'] or digest != sample['sha256']:
+                  raise ValueError('Downloaded asset differs from the source manifest')
+          print(f'Private Git branch accessible. Verified {len(files)} firmware entries and downloaded {sample["asset"]}.')
+          PY
