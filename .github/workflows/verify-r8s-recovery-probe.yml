@@ -16,6 +16,9 @@ jobs:
   probe:
     if: github.repository == 'edugrepo1-jpg/get_out' && github.ref == 'refs/heads/main'
     environment: studio-reporter
+    permissions:
+      # GitHub requires push access to read an unpublished Release.
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
