@@ -72,7 +72,7 @@ jobs:
         target: ${{ fromJSON(inputs.TARGET == 'all' && '["c2s","c1s","x1s","y2s","z3s","r8s"]' || format('["{0}"]', inputs.TARGET)) }}
 
     steps:
-      - name: Check isolated OTA system export inputs
+      - name: Check isolated system export inputs
         if: ${{ inputs.EXPORT_OTA_SYSTEM }}
         env:
           TARGET: ${{ matrix.target }}
