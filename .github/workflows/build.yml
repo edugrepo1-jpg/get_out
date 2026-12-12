@@ -24,7 +24,7 @@ on:
         type: boolean
         default: false
       EXPORT_OTA_SYSTEM:
-        description: Export only the encrypted r8s system.img with VERIFY_OTA_BASE
+        description: Export only the encrypted system.img for one device with VERIFY_OTA_BASE
         type: boolean
         default: false
       BUILD_OTA_BASE:
@@ -72,25 +72,30 @@ jobs:
         target: ${{ fromJSON(inputs.TARGET == 'all' && '["c2s","c1s","x1s","y2s","z3s","r8s"]' || format('["{0}"]', inputs.TARGET)) }}
 
     steps:
-      - name: Check isolated r8s system export inputs
+      - name: Check isolated OTA system export inputs
         if: ${{ inputs.EXPORT_OTA_SYSTEM }}
         env:
-          TARGET: ${{ inputs.TARGET }}
+          TARGET: ${{ matrix.target }}
+          REQUESTED_TARGET: ${{ inputs.TARGET }}
           VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
           BUILD_OTA_BASE: ${{ inputs.BUILD_OTA_BASE }}
           DEBUG: ${{ inputs.DEBUG }}
           OTA_MODEL: ${{ inputs.OTA_MODEL }}
           OTA_BASE_REVISION: ${{ inputs.OTA_BASE_REVISION }}
         run: |
-          if [[ "$TARGET" != r8s || "$VERIFY_OTA_BASE" != true || "$BUILD_OTA_BASE" == true ||
+          case "$TARGET" in
+            x1s|y2s|z3s|c1s|c2s|r8s) ;;
+            *) echo '::error::Unknown system export target.'; exit 1 ;;
+          esac
+          if [[ "$REQUESTED_TARGET" != "$TARGET" || "$VERIFY_OTA_BASE" != true || "$BUILD_OTA_BASE" == true ||
                 "$DEBUG" == true || -n "$OTA_MODEL" || -n "$OTA_BASE_REVISION" ]]; then
-            echo '::error::System export requires only r8s and VERIFY_OTA_BASE.'
+            echo '::error::System export requires one supported device and VERIFY_OTA_BASE.'
             exit 1
           fi
 
       - name: Check ROM build input
         env:
-          OTA_LINK: ${{ inputs.OTA_LINK || (inputs.EXPORT_OTA_SYSTEM && secrets.R8S_C80_VENDOR_OTA_URL) || '' }}
+          OTA_LINK: ${{ inputs.OTA_LINK || (inputs.EXPORT_OTA_SYSTEM && inputs.TARGET == 'r8s' && secrets.R8S_C80_VENDOR_OTA_URL) || '' }}
           OTA_MODEL: ${{ inputs.OTA_MODEL }}
           OTA_BASE_REVISION: ${{ inputs.OTA_BASE_REVISION }}
           TARGET: ${{ inputs.TARGET }}
@@ -213,7 +218,7 @@ jobs:
 
       - name: Download OnePlus OTA
         env:
-          OTA_LINK: ${{ inputs.OTA_LINK || (inputs.EXPORT_OTA_SYSTEM && secrets.R8S_C80_VENDOR_OTA_URL) || '' }}
+          OTA_LINK: ${{ inputs.OTA_LINK || (inputs.EXPORT_OTA_SYSTEM && inputs.TARGET == 'r8s' && secrets.R8S_C80_VENDOR_OTA_URL) || '' }}
         run: ./build.sh --download-ota "$OTA_LINK"
 
       - name: Free disk space (1/3)
@@ -392,20 +397,23 @@ jobs:
           echo "Running: ./build.sh ${{ matrix.target }} erofs ${flags[*]}"
           ./build.sh "${{ matrix.target }}" erofs "${flags[@]}"
 
-      - name: Verify and encrypt the r8s system image
+      - name: Verify and encrypt the selected system image
         if: ${{ inputs.EXPORT_OTA_SYSTEM }}
         env:
           SOURCE_REF: ${{ inputs.SOURCE_REF }}
+          TARGET: ${{ matrix.target }}
         run: |
-          image=out/target/r8s/system.img
-          report=out/target/r8s/build-info.json
-          jq -e --arg source "$SOURCE_REF" --arg pin "$OTA_ROOT_SHA256" '
-            .target == "r8s" and .filesystem == "erofs" and
+          set -euo pipefail
+          target_out="out/target/$TARGET"
+          image="$target_out/system.img"
+          report="$target_out/build-info.json"
+          jq -e --arg source "$SOURCE_REF" --arg pin "$OTA_ROOT_SHA256" --arg target "$TARGET" '
+            .target == $target and .filesystem == "erofs" and
             .otaBuildRevision == $source and .otaClient.rootSha256 == $pin and
             (.images | keys == ["system"])
           ' "$report" >/dev/null
-          (cd out/target/r8s && sha256sum --check --strict SHA256SUMS)
-          PYTHONPATH=QuantumROM/patches/coloros python3 - "$image" <<'PY'
+          (cd "$target_out" && sha256sum --check --strict SHA256SUMS)
+          PYTHONPATH=QuantumROM/patches/coloros python3 - "$image" "$TARGET" <<'PY'
           import hashlib
           import json
           import runpy
@@ -421,6 +429,8 @@ jobs:
           with tempfile.TemporaryDirectory(prefix="sleepyhead-settings-image-") as output:
               root = extract_paths(Path(sys.argv[1]), output, (settings, receipt))
               record = json.loads((root / receipt).read_text())
+              if record.get("target") != sys.argv[2]:
+                  raise SystemExit("System image has a Hub integration receipt for another target")
               with (root / settings).open("rb") as apk:
                   digest = hashlib.file_digest(apk, "sha256").hexdigest()
               if record["outputs"]["settings"]["sha256"] != digest:
@@ -439,20 +449,22 @@ jobs:
           sudo apt-get install -y age zstd
           dest="$RUNNER_TEMP/ota-system"
           mkdir "$dest"
-          zstd -T2 -1 -c "$image" | age --encrypt --recipient "$OTA_CANDIDATE_RECIPIENT"             --output "$dest/sleepyhead-r8s-system.img.zst.age"
-          cp "$report" out/target/r8s/SHA256SUMS "$dest/"
-          (cd "$dest" && sha256sum sleepyhead-r8s-system.img.zst.age > encrypted.SHA256)
+          filename="sleepyhead-$TARGET-system.img.zst.age"
+          zstd -T2 -1 -c "$image" | age --encrypt --recipient "$OTA_CANDIDATE_RECIPIENT" \
+            --output "$dest/$filename"
+          cp "$report" "$target_out/SHA256SUMS" "$dest/"
+          (cd "$dest" && sha256sum "$filename" > encrypted.SHA256)
           bytes=$(stat -c '%s' "$image")
-          if (( bytes > 5093498880 )); then
+          if [[ "$TARGET" == r8s ]] && (( bytes > 5093498880 )); then
             echo '::warning::system.img exceeds the measured r8s system partition; do not flash over it as-is.'
           fi
-          printf '### Isolated r8s OTA system image\n\nImage size: %s bytes. Measured pilot system partition: 5093498880 bytes.\n' "$bytes" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Isolated %s OTA system image\n\nImage size: %s bytes. Verify the installed system partition size before flashing.\n' "$TARGET" "$bytes" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload only the encrypted r8s system image
+      - name: Upload only the encrypted system image
         if: ${{ inputs.EXPORT_OTA_SYSTEM }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: sleepyhead-r8s-ota-system-base
+          name: sleepyhead-${{ matrix.target }}-ota-system-base
           path: ${{ runner.temp }}/ota-system/
           compression-level: 0
           if-no-files-found: error
