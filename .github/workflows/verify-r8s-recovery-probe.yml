@@ -1,0 +1,31 @@
+name: Verify signed r8s Recovery probe
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Private GitHub draft Release ID for the r8s probe
+        required: true
+        type: string
+      unsigned_sha256:
+        description: SHA-256 of the probe before the offline Android signature
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.repository == 'edugrepo1-jpg/get_out' && github.ref == 'refs/heads/main'
+    environment: studio-reporter
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify private Recovery ZIP and report to the Studio
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STUDIO_SECRET: ${{ secrets.STUDIO_GITHUB_WEBHOOK_SECRET }}
+          PROBE_RELEASE: ${{ inputs.release }}
+          PROBE_UNSIGNED_SHA256: ${{ inputs.unsigned_sha256 }}
+        run: python3 .github/scripts/verify-r8s-recovery-probe.py
