@@ -27,6 +27,10 @@ on:
         description: Export only the encrypted system.img for one device with VERIFY_OTA_BASE
         type: boolean
         default: false
+      FIT_R8S_OTA_SYSTEM:
+        description: Compress the isolated r8s OTA image to fit its installed system partition
+        type: boolean
+        default: false
       BUILD_OTA_BASE:
         description: Build a full ROM with TUF trust and encrypt the ZIP for offline testing
         type: boolean
@@ -72,6 +76,20 @@ jobs:
         target: ${{ fromJSON(inputs.TARGET == 'all' && '["c2s","c1s","x1s","y2s","z3s","r8s"]' || format('["{0}"]', inputs.TARGET)) }}
 
     steps:
+      - name: Check compact r8s system export inputs
+        if: ${{ inputs.FIT_R8S_OTA_SYSTEM }}
+        env:
+          REQUESTED_TARGET: ${{ inputs.TARGET }}
+          EXPORT_OTA_SYSTEM: ${{ inputs.EXPORT_OTA_SYSTEM }}
+          VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
+          BUILD_OTA_BASE: ${{ inputs.BUILD_OTA_BASE }}
+        run: |
+          if [[ "$REQUESTED_TARGET" != r8s || "$EXPORT_OTA_SYSTEM" != true ||
+                "$VERIFY_OTA_BASE" != true || "$BUILD_OTA_BASE" == true ]]; then
+            echo '::error::FIT_R8S_OTA_SYSTEM requires only the isolated r8s system export.'
+            exit 1
+          fi
+
       - name: Check isolated system export inputs
         if: ${{ inputs.EXPORT_OTA_SYSTEM }}
         env:
@@ -386,10 +404,14 @@ jobs:
         env:
           DEBUG: ${{ github.event.inputs.DEBUG }}
           VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
+          FIT_R8S_OTA_SYSTEM: ${{ inputs.FIT_R8S_OTA_SYSTEM }}
         run: |
           flags=(-z -k)
           if [[ "$VERIFY_OTA_BASE" == true ]]; then
             flags=(--partition system --ota-tuf-root "$RUNNER_TEMP/sleepyhead-ota-public-root.json" --ota-tuf-sha256 "$OTA_ROOT_SHA256")
+            if [[ "$FIT_R8S_OTA_SYSTEM" == true ]]; then
+              flags+=(--fit-r8s-ota-system)
+            fi
           elif [[ "$DEBUG" == true ]]; then
             flags+=(-d)
           fi
