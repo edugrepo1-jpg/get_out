@@ -399,7 +399,7 @@ jobs:
           go-version-file: QuantumROM/patches/coloros/ota/tuf-client/go.mod
           cache: false
 
-      - name: Build ROM
+      - name: ${{ inputs.VERIFY_OTA_BASE && 'Build isolated OTA system' || 'Build ROM' }}
         if: ${{ inputs.OTA_MODEL == '' && !inputs.BUILD_OTA_BASE }}
         env:
           DEBUG: ${{ github.event.inputs.DEBUG }}
@@ -429,11 +429,17 @@ jobs:
           target_out="out/target/$TARGET"
           image="$target_out/system.img"
           report="$target_out/build-info.json"
-          jq -e --arg source "$SOURCE_REF" --arg pin "$OTA_ROOT_SHA256" --arg target "$TARGET" '
+          bytes=$(stat -c '%s' "$image")
+          jq -e --arg source "$SOURCE_REF" --arg pin "$OTA_ROOT_SHA256" --arg target "$TARGET" --argjson bytes "$bytes" '
             .target == $target and .filesystem == "erofs" and
             .otaBuildRevision == $source and .otaClient.rootSha256 == $pin and
-            (.images | keys == ["system"])
+            (.images | keys == ["system"]) and .images.system.bytes == $bytes
           ' "$report" >/dev/null
+          # Capacity of the installed logical system partition measured on SM-G780F.
+          if [[ "$TARGET" == r8s ]] && (( bytes > 5093498880 )); then
+            echo "::error::The r8s system image is ${bytes} bytes. The device partition fits 5093498880 bytes. Use FIT_R8S_OTA_SYSTEM for this pilot."
+            exit 1
+          fi
           (cd "$target_out" && sha256sum --check --strict SHA256SUMS)
           PYTHONPATH=QuantumROM/patches/coloros python3 - "$image" "$TARGET" <<'PY'
           import hashlib
@@ -476,10 +482,6 @@ jobs:
             --output "$dest/$filename"
           cp "$report" "$target_out/SHA256SUMS" "$dest/"
           (cd "$dest" && sha256sum "$filename" > encrypted.SHA256)
-          bytes=$(stat -c '%s' "$image")
-          if [[ "$TARGET" == r8s ]] && (( bytes > 5093498880 )); then
-            echo '::warning::system.img exceeds the measured r8s system partition; do not flash over it as-is.'
-          fi
           printf '### Isolated %s OTA system image\n\nImage size: %s bytes. Verify the installed system partition size before flashing.\n' "$TARGET" "$bytes" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload only the encrypted system image
