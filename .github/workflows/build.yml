@@ -740,8 +740,9 @@ jobs:
     if: github.ref == 'refs/heads/main' && inputs.STAGED_RELEASE_ID != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    environment: ota-staging
     permissions:
-      contents: read
+      contents: write
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

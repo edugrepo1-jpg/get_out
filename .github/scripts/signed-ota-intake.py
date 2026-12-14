@@ -249,10 +249,62 @@ def submit(args):
     print(f'Private GitHub Release draft #{release_id} queued for Studio intake.')
 
 
+PILOT_ORIGINAL_ID = 480758401
+PILOT_NAME = 'Sleepyhead-r8s-OTA-Piloto.zip'
+PILOT_SHA = '57d127b3bcd4c63d3583d6cb80cbe9b11867b8881e16b508f0e51f67b2d93d6e'
+PILOT_SIZE = 2399358
+PILOT_BASE = 'd3dd210415028649316cddebb8eab4222a1934fc'
+PILOT_TARGET = '273283f082ed8d3b2f075e9add42f34fd8ff8512'
+PILOT_VERSION = 'r8s-beta-piloto-273283f'
+
+
+def pilot_report(release_id, output):
+    if release_id != PILOT_ORIGINAL_ID:
+        raise ValueError('The r8s pilot must come from its pinned GitHub draft')
+    remote = github.gh_json(f'repos/{REPO}/releases/{release_id}')
+    if not remote['draft'] or remote['tag_name'] != 'r8s-system-pilot-273283f':
+        raise ValueError('The pilot source must remain private')
+    asset = unique_asset(remote['assets'], PILOT_NAME)
+    if asset['size'] != PILOT_SIZE or asset['state'] != 'uploaded':
+        raise ValueError('The pilot asset does not match its expected size')
+    with tempfile.TemporaryDirectory(prefix='ota-system-pilot-') as directory:
+        package = Path(directory) / PILOT_NAME
+        with package.open('xb') as stream:
+            subprocess.run(['gh', 'release', 'download', remote['tag_name'], '--repo', REPO,
+                            '--pattern', PILOT_NAME, '--output', '-'], stdout=stream, check=True, timeout=45)
+        with package.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if digest != PILOT_SHA or package.stat().st_size != PILOT_SIZE:
+            raise ValueError('The pilot asset does not match the independently verified bytes')
+        facts = zip_identity(package)
+        if (facts['device'], facts['model'], facts['base'], facts['source']) != (
+                'r8s', 'SM-G780F', PILOT_BASE, PILOT_TARGET):
+            raise ValueError('The pilot metadata does not match the verified model and revision')
+        release = {
+            'codename': 'r8s', 'source': PILOT_TARGET,
+            'date': datetime.fromtimestamp(facts['timestamp'], timezone.utc).date().isoformat(),
+            'channel': 'stable', 'format': 'recovery', 'version': PILOT_VERSION,
+            'sequence': facts['timestamp'], 'size': PILOT_SIZE, 'sha256': PILOT_SHA,
+            'changelog': ['Piloto de atualização de sistema para conferir a instalação automática no r8s.'],
+            'mirrors': [],
+        }
+        validate_release_data(release, facts)
+        github.stage_release(package, release, facts['model'], os.environ['GITHUB_SHA'])
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps({
+        'schema': 1, 'run': int(os.environ['GITHUB_RUN_ID']),
+        'attempt': int(os.environ['GITHUB_RUN_ATTEMPT']), 'workflowCommit': os.environ['GITHUB_SHA'],
+        'pilot': 'r8s-system', 'metadata': facts['metadata'], 'release': release,
+    }, ensure_ascii=False) + '\n', encoding='utf-8')
+
+
 def relay(release_id, device, output):
     if (os.environ['GITHUB_REPOSITORY'] != REPO or os.environ['GITHUB_REF'] != 'refs/heads/main'
             or not 0 < release_id <= SEQUENCE_LIMIT or device not in DEVICES):
         raise ValueError('Intake must run against the official main branch and a valid Release ID')
+    if device == 'r8s' and release_id == PILOT_ORIGINAL_ID:
+        pilot_report(release_id, output)
+        return
     remote = github.gh_json(f'repos/{REPO}/releases/{release_id}')
     if remote['id'] != release_id or not remote['draft']:
         raise ValueError('Intake requires a private Release draft')
