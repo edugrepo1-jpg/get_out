@@ -31,6 +31,10 @@ on:
         description: Compress the isolated r8s OTA image to fit its installed system partition
         type: boolean
         default: false
+      AUTO_OTA_CANDIDATE:
+        description: Enable automatic installation of approved Candidates in the isolated r8s base
+        type: boolean
+        default: false
       BUILD_OTA_BASE:
         description: Build a full ROM with TUF trust and encrypt the ZIP for offline testing
         type: boolean
@@ -80,16 +84,17 @@ jobs:
 
     steps:
       - name: Check compact r8s system export inputs
-        if: ${{ inputs.FIT_R8S_OTA_SYSTEM }}
+        if: ${{ inputs.FIT_R8S_OTA_SYSTEM || inputs.AUTO_OTA_CANDIDATE }}
         env:
           REQUESTED_TARGET: ${{ inputs.TARGET }}
           EXPORT_OTA_SYSTEM: ${{ inputs.EXPORT_OTA_SYSTEM }}
           VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
           BUILD_OTA_BASE: ${{ inputs.BUILD_OTA_BASE }}
+          FIT_R8S_OTA_SYSTEM: ${{ inputs.FIT_R8S_OTA_SYSTEM }}
         run: |
           if [[ "$REQUESTED_TARGET" != r8s || "$EXPORT_OTA_SYSTEM" != true ||
-                "$VERIFY_OTA_BASE" != true || "$BUILD_OTA_BASE" == true ]]; then
-            echo '::error::FIT_R8S_OTA_SYSTEM requires only the isolated r8s system export.'
+                "$VERIFY_OTA_BASE" != true || "$BUILD_OTA_BASE" == true || "$FIT_R8S_OTA_SYSTEM" != true ]]; then
+            echo '::error::The compact system and automatic Candidate options require an isolated r8s system export.'
             exit 1
           fi
 
@@ -409,12 +414,16 @@ jobs:
           DEBUG: ${{ github.event.inputs.DEBUG }}
           VERIFY_OTA_BASE: ${{ inputs.VERIFY_OTA_BASE }}
           FIT_R8S_OTA_SYSTEM: ${{ inputs.FIT_R8S_OTA_SYSTEM }}
+          AUTO_OTA_CANDIDATE: ${{ inputs.AUTO_OTA_CANDIDATE }}
         run: |
           flags=(-z -k)
           if [[ "$VERIFY_OTA_BASE" == true ]]; then
             flags=(--partition system --ota-tuf-root "$RUNNER_TEMP/sleepyhead-ota-public-root.json" --ota-tuf-sha256 "$OTA_ROOT_SHA256")
             if [[ "$FIT_R8S_OTA_SYSTEM" == true ]]; then
               flags+=(--fit-r8s-ota-system)
+            fi
+            if [[ "$AUTO_OTA_CANDIDATE" == true ]]; then
+              flags+=(--ota-auto-candidate)
             fi
           elif [[ "$DEBUG" == true ]]; then
             flags+=(-d)
@@ -428,6 +437,7 @@ jobs:
         env:
           SOURCE_REF: ${{ inputs.SOURCE_REF }}
           TARGET: ${{ matrix.target }}
+          AUTO_OTA_CANDIDATE: ${{ inputs.AUTO_OTA_CANDIDATE }}
         run: |
           set -euo pipefail
           target_out="out/target/$TARGET"
@@ -445,7 +455,7 @@ jobs:
             exit 1
           fi
           (cd "$target_out" && sha256sum --check --strict SHA256SUMS)
-          PYTHONPATH=QuantumROM/patches/coloros python3 - "$image" "$TARGET" <<'PY'
+          PYTHONPATH=QuantumROM/patches/coloros python3 - "$image" "$TARGET" "$AUTO_OTA_CANDIDATE" <<'PY'
           import hashlib
           import json
           import runpy
@@ -476,6 +486,22 @@ jobs:
                        attrs.get((namespace, "name")) == "org.sleepyhead.ota.UpdateActivity"]
               if entry != [("false", "org.sleepyhead.ota.UpdateActivity")]:
                   raise SystemExit("The private OTA entry is missing from the final image")
+              if sys.argv[3] == "true":
+                  from ota_trust import verify_auto_candidate
+                  verify_auto_candidate(Path(sys.argv[1]))
+                  components = {
+                      attrs[(namespace, "name")]: (name, attrs.get((namespace, "exported")),
+                                                  attrs.get((namespace, "permission")))
+                      for _, kind, name, attrs in document.nodes()
+                      if kind == 0x102 and (namespace, "name") in attrs
+                      and name in {"service", "receiver"}
+                  }
+                  if components.get("org.sleepyhead.ota.CandidateUpdateJob") != (
+                      "service", "false", "android.permission.BIND_JOB_SERVICE"
+                  ) or components.get("org.sleepyhead.ota.CandidateBootReceiver") != ("receiver", "false", None):
+                      raise SystemExit("Automatic Candidate components are missing from Settings")
+                  if "native_ota" in record["outputs"]:
+                      raise SystemExit("The automatic candidate base must use the Sleepyhead backend")
           print("Verified the OTA Activity in the Settings APK extracted from system.img")
           PY
           sudo apt-get install -y age zstd
