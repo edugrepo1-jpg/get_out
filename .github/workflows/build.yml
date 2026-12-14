@@ -63,6 +63,9 @@ jobs:
   build:
     if: inputs.SIGNED_OTA_RELEASE == '' && inputs.STAGED_RELEASE_ID == ''
     environment: rom-source
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-24.04
     env:
       OTA_MODEL: ${{ inputs.OTA_MODEL }}
@@ -199,6 +202,7 @@ jobs:
           ref: ${{ inputs.SOURCE_REF }}
           token: ${{ steps.rom-checkout.outputs.token || secrets.GH_AUTH }}
           submodules: 'recursive'
+          fetch-depth: 128
           persist-credentials: false
 
       - name: Verify checked out source revision
@@ -620,6 +624,18 @@ jobs:
           done
 
           exit $failed
+
+      - name: Send source changelog to the private Studio
+        if: ${{ github.ref == 'refs/heads/main' && !inputs.DEBUG && !inputs.VERIFY_OTA_BASE && !inputs.BUILD_OTA_BASE }}
+        continue-on-error: true
+        env:
+          DEVICE: ${{ matrix.target }}
+          SOURCE_REF: ${{ inputs.SOURCE_REF }}
+        run: |
+          set -euo pipefail
+          relay="$RUNNER_TEMP/report-studio-history.py"
+          curl --fail --silent --show-error "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/.github/scripts/report-studio-history.py" -o "$relay"
+          python3 "$relay"
 
       - name: Prepare encrypted GitHub OTA staging
         if: ${{ github.ref == 'refs/heads/main' && !inputs.DEBUG && !inputs.VERIFY_OTA_BASE && !inputs.BUILD_OTA_BASE && inputs.OTA_MODEL == '' }}
