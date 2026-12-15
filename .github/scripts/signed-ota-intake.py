@@ -249,20 +249,20 @@ def submit(args):
     print(f'Private GitHub Release draft #{release_id} queued for Studio intake.')
 
 
-PILOT_ORIGINAL_ID = 480758401
-PILOT_NAME = 'Sleepyhead-r8s-OTA-Piloto.zip'
-PILOT_SHA = '57d127b3bcd4c63d3583d6cb80cbe9b11867b8881e16b508f0e51f67b2d93d6e'
-PILOT_SIZE = 2399358
-PILOT_BASE = 'd3dd210415028649316cddebb8eab4222a1934fc'
-PILOT_TARGET = '273283f082ed8d3b2f075e9add42f34fd8ff8512'
-PILOT_VERSION = 'r8s-beta-piloto-273283f'
+PILOT_ORIGINAL_ID = 482514091
+PILOT_NAME = 'Sleepyhead-r8s-Candidata.zip'
+PILOT_SHA = '01554dbccbd339db279ad1728fe29b87d204e151067b8479b659338daab2b748'
+PILOT_SIZE = 2399488
+PILOT_BASE = '71cbed8475a9265ea177b7b1e0273b9766097991'
+PILOT_TARGET = 'af6842021f400568d62afd02ff6cb0f3fdd7ed18'
+PILOT_VERSION = f'r8s-candidata-{PILOT_TARGET[:7]}'
 
 
 def pilot_report(release_id, output):
     if release_id != PILOT_ORIGINAL_ID:
         raise ValueError('The r8s pilot must come from its pinned GitHub draft')
     remote = github.gh_json(f'repos/{REPO}/releases/{release_id}')
-    if not remote['draft'] or remote['tag_name'] != 'r8s-system-pilot-273283f':
+    if not remote['draft'] or remote['tag_name'] != f'r8s-system-pilot-{PILOT_TARGET[:7]}':
         raise ValueError('The pilot source must remain private')
     asset = unique_asset(remote['assets'], PILOT_NAME)
     if asset['size'] != PILOT_SIZE or asset['state'] != 'uploaded':
