@@ -121,7 +121,7 @@ jobs:
 
       - name: Check ROM build input
         env:
-          OTA_LINK: ${{ inputs.OTA_LINK || ((inputs.EXPORT_OTA_SYSTEM || inputs.BUILD_OTA_BASE) && inputs.TARGET == 'r8s' && secrets.R8S_C80_VENDOR_OTA_URL) || '' }}
+          OTA_LINK: ${{ inputs.OTA_LINK || ((inputs.EXPORT_OTA_SYSTEM || inputs.BUILD_OTA_BASE || inputs.OTA_MODEL != '') && inputs.TARGET == 'r8s' && secrets.R8S_C80_VENDOR_OTA_URL) || '' }}
           OTA_MODEL: ${{ inputs.OTA_MODEL }}
           OTA_BASE_REVISION: ${{ inputs.OTA_BASE_REVISION }}
           TARGET: ${{ inputs.TARGET }}
@@ -245,7 +245,7 @@ jobs:
 
       - name: Download OnePlus OTA
         env:
-          OTA_LINK: ${{ inputs.OTA_LINK || ((inputs.EXPORT_OTA_SYSTEM || inputs.BUILD_OTA_BASE) && inputs.TARGET == 'r8s' && secrets.R8S_C80_VENDOR_OTA_URL) || '' }}
+          OTA_LINK: ${{ inputs.OTA_LINK || ((inputs.EXPORT_OTA_SYSTEM || inputs.BUILD_OTA_BASE || inputs.OTA_MODEL != '') && inputs.TARGET == 'r8s' && secrets.R8S_C80_VENDOR_OTA_URL) || '' }}
         run: ./build.sh --download-ota "$OTA_LINK"
 
       - name: Free disk space (1/3)
