@@ -112,6 +112,7 @@ jobs:
         env:
           DEVICE: ${{ inputs.TARGET }}
           SOURCE_REF: ${{ inputs.SOURCE_REF }}
+          STUDIO_ROM_HISTORY_SECRET: ${{ secrets.STUDIO_ROM_HISTORY_SECRET }}
         run: |
           set -euo pipefail
           relay="$RUNNER_TEMP/report-studio-history.py"
@@ -711,6 +712,7 @@ jobs:
         env:
           DEVICE: ${{ matrix.target }}
           SOURCE_REF: ${{ inputs.SOURCE_REF }}
+          STUDIO_ROM_HISTORY_SECRET: ${{ secrets.STUDIO_ROM_HISTORY_SECRET }}
         run: |
           set -euo pipefail
           relay="$RUNNER_TEMP/report-studio-history.py"

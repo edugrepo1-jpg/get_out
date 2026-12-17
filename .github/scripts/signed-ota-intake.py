@@ -399,7 +399,7 @@ def relay(release_id, device, output):
     output.write_text(json.dumps({
         'schema': 1, 'run': int(os.environ['GITHUB_RUN_ID']),
         'attempt': int(os.environ['GITHUB_RUN_ATTEMPT']), 'workflowCommit': os.environ['GITHUB_SHA'],
-        'candidate': {key: facts[key] for key in ('run', 'attempt', 'workflowCommit')},
+        'candidate': {key: facts[key] for key in ('run', 'attempt', 'workflowCommit', 'base')},
         'metadata': facts['metadata'], 'release': release,
     }, ensure_ascii=False) + '\n', encoding='utf-8')
 

@@ -98,7 +98,7 @@ class IntakeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             output = Path(work) / 'response.json'
             facts = {'schema': 1, 'device': 'r8s', 'model': 'SM-G780F', 'timestamp': 1796994000,
-                     'source': '2' * 40, 'run': 21, 'attempt': 2, 'workflowCommit': '3' * 40,
+                     'source': '2' * 40, 'base': '1' * 40, 'run': 21, 'attempt': 2, 'workflowCommit': '3' * 40,
                      'metadata': {'device': 'r8s', 'otaType': 'BLOCK', 'virtualAB': None,
                                   'postTimestamp': 1796994000, 'securityPatch': '2026-12-01',
                                   'postBuild': 'fixture/fixture/fixture:17/1/1:user/release-keys',
@@ -123,7 +123,7 @@ class IntakeTest(unittest.TestCase):
                 manifest = json.loads(output.read_text())
                 self.assertEqual(manifest['run'], 22)
                 self.assertEqual(manifest['metadata'], facts['metadata'])
-                self.assertEqual(manifest['candidate'], {'run': 21, 'attempt': 2, 'workflowCommit': '3' * 40})
+                self.assertEqual(manifest['candidate'], {'run': 21, 'attempt': 2, 'workflowCommit': '3' * 40, 'base': '1' * 40})
                 remote['target_commitish'] = 'main'
                 with self.assertRaisesRegex(ValueError, 'authenticated build'):
                     intake.relay(8, 'r8s', output)

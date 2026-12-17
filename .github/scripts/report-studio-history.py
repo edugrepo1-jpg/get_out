@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Send the checked-out ROM commit subjects straight to the private Studio."""
 import json
-import base64
+import hashlib
+import hmac
 import os
 import subprocess
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -34,14 +36,6 @@ def send_history():
         for sha, parents, timestamp, title in zip(output[0::4], output[1::4], output[2::4], output[3::4])
     ]
     opener = urllib.request.build_opener(RefuseRedirect())
-    address = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']
-    separator = '&' if '?' in address else '?'
-    audience = urllib.parse.urlencode({'audience': ENDPOINT})
-    request = urllib.request.Request(address + separator + audience, headers={
-        'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN'],
-    })
-    with opener.open(request, timeout=15) as response:
-        identity = json.load(response)['value']
     payload = json.dumps({
         'run': int(os.environ['GITHUB_RUN_ID']),
         'attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
@@ -49,27 +43,35 @@ def send_history():
         'source': source,
         'commits': commits,
     }, ensure_ascii=False).encode()
-    request = urllib.request.Request(ENDPOINT, data=payload, headers={
-        'Authorization': 'Bearer ' + identity,
-        'Content-Type': 'application/json',
-    })
-    try:
-        with opener.open(request, timeout=20) as response:
-            if response.status != 202:
-                raise ValueError('The Studio did not accept the build history')
-    except urllib.error.HTTPError as error:
-        if error.code == 403:
-            segment = identity.split('.')[1]
-            claims = json.loads(base64.urlsafe_b64decode(segment + '=' * (-len(segment) % 4)))
-            expected = {
-                'repository': 'edugrepo1-jpg/get_out', 'repository_id': '1492366260',
-                'workflow_ref': 'edugrepo1-jpg/get_out/.github/workflows/build.yml@refs/heads/main',
-                'environment': 'rom-source', 'event_name': 'workflow_dispatch',
-                'ref': 'refs/heads/main', 'runner_environment': 'github-hosted', 'aud': ENDPOINT,
-            }
-            mismatches = [field for field, value in expected.items() if claims.get(field) != value]
-            raise ValueError(f'Studio denied the history identity. Mismatched claims: {mismatches}') from None
-        raise
+    headers = {'Content-Type': 'application/json'}
+    secret = os.environ.get('STUDIO_ROM_HISTORY_SECRET', '')
+    if secret:
+        timestamp = str(int(time.time()))
+        headers['X-Studio-History-Time'] = timestamp
+        headers['X-Studio-History-Signature'] = hmac.new(
+            secret.encode(), (timestamp + '\n').encode() + payload, hashlib.sha256,
+        ).hexdigest()
+    else:
+        address = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']
+        separator = '&' if '?' in address else '?'
+        audience = urllib.parse.urlencode({'audience': ENDPOINT})
+        request = urllib.request.Request(address + separator + audience, headers={
+            'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN'],
+        })
+        with opener.open(request, timeout=15) as response:
+            headers['Authorization'] = 'Bearer ' + json.load(response)['value']
+    request = urllib.request.Request(ENDPOINT, data=payload, headers=headers)
+    for attempt in range(3):
+        try:
+            with opener.open(request, timeout=20) as response:
+                if response.status != 202:
+                    raise ValueError('The Studio did not accept the build history')
+            print(f"Studio received {len(commits)} commit subjects for {os.environ['DEVICE']}.")
+            break
+        except urllib.error.HTTPError as error:
+            if error.code not in (429, 502, 503, 504) or attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
 
 
 if __name__ == '__main__':
