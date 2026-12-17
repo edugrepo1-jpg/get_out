@@ -64,7 +64,24 @@ jobs:
                   return None
 
           sender = urllib.request.build_opener(NoRedirect())
-          for artifact in json.loads(listing)['artifacts']:
+          artifacts = json.loads(listing)['artifacts']
+          if not any(allowed.fullmatch(asset['name']) and not asset['expired'] for asset in artifacts):
+              raise SystemExit(0)
+          attempt_number = build['run_attempt']
+          job_response = subprocess.check_output(
+              ['gh', 'api', run_api + f'/attempts/{attempt_number}/jobs?per_page=50'], timeout=30
+          )
+          build_report = {key: build[key] for key in (
+              'id', 'run_number', 'run_attempt', 'status', 'conclusion', 'head_branch', 'head_sha', 'path',
+          )}
+          build_report['head_repository'] = {'full_name': repo}
+          jobs = []
+          for item in json.loads(job_response)['jobs']:
+              jobs.append({
+                  **{key: item[key] for key in ('name', 'conclusion', 'completed_at')},
+                  'steps': [{key: step[key] for key in ('name', 'conclusion', 'status')} for step in item.get('steps', [])],
+              })
+          for artifact in artifacts:
               match = allowed.fullmatch(artifact['name'])
               if not match or artifact['expired'] or not 0 < artifact['size_in_bytes'] <= 65536:
                   continue
@@ -72,11 +89,13 @@ jobs:
               archive = subprocess.check_output(
                   ['gh', 'api', f'repos/{repo}/actions/artifacts/{asset}/zip'], timeout=30
               )
-              if len(archive) > 65536:
-                  raise ValueError('OTA manifest ZIP exceeded its limit')
+              if (len(archive) != artifact['size_in_bytes'] or len(archive) > 65536
+                      or artifact.get('digest') != 'sha256:' + hashlib.sha256(archive).hexdigest()):
+                  raise ValueError('OTA manifest ZIP differs from the GitHub artifact metadata')
               payload = json.dumps({
                   'repository': {'full_name': repo}, 'run': run,
                   'device': match.group(1), 'archive': base64.b64encode(archive).decode(),
+                  'source': {'run': build_report, 'jobs': {'jobs': jobs}, 'artifacts': {'artifacts': [artifact]}},
               }).encode()
               signature = hmac.new(os.environ['STUDIO_SECRET'].encode(), payload, hashlib.sha256).hexdigest()
               for attempt in range(3):
