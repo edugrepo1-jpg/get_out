@@ -7,6 +7,7 @@ on:
     paths:
       - .github/scripts/**
       - .github/workflows/build.yml
+      - .github/workflows/sign-recovery-ota.yml
       - .github/workflows/recovery-ota-checks.yml
 
 permissions:

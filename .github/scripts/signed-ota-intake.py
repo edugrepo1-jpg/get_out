@@ -138,6 +138,61 @@ def facts_for(run_id, device):
     return facts
 
 
+def sign_candidate(package, output, facts, certificate, key, password_fd):
+    if (package.is_symlink() or not package.name.endswith('_UNSIGNED.zip')
+            or output.suffix != '.zip' or output.exists() or output.is_symlink()
+            or password_fd < 3):
+        raise ValueError('Expected an unsigned candidate, new signed ZIP and dedicated password descriptor')
+    if any(facts.get(field) != value for field, value in zip_identity(package).items()):
+        raise ValueError('Unsigned ZIP identity differs from the completed build')
+    anchors = json.loads((Path(__file__).resolve().parents[1] / 'ota/recovery-cert-sha256.json').read_text())
+    cert = subprocess.check_output(['openssl', 'x509', '-in', str(certificate), '-outform', 'DER'])
+    if hashlib.sha256(cert).hexdigest() != anchors[facts['device']]:
+        raise ValueError('Wrong Android signing certificate')
+
+    with tempfile.TemporaryDirectory(prefix='ota-sign-', dir=output.parent) as work:
+        pending = Path(work) / 'package.zip'
+        cms_path = Path(work) / 'signature.der'
+        command = [
+            'openssl', 'cms', '-sign', '-noattr', '-binary', '-md', 'sha256', '-signer', str(certificate),
+            '-inkey', str(key), '-passin', f'fd:{password_fd}', '-outform', 'DER', '-out', str(cms_path),
+        ]
+        with package.open('rb') as source, pending.open('xb') as signed:
+            size = os.fstat(source.fileno()).st_size
+            if size != facts['unsignedSize'] or not 22 <= size <= 16 * 1024**3:
+                raise ValueError('Candidate ZIP size differs from the completed build')
+            source.seek(-22, os.SEEK_END)
+            end = source.read(22)
+            if not end.startswith(b'PK\x05\x06') or end[-2:] != b'\x00\x00':
+                raise ValueError('Unsigned installer must end with an empty ZIP comment')
+            source.seek(0)
+            digest = hashlib.sha256()
+            with subprocess.Popen(command, stdin=subprocess.PIPE, pass_fds=(password_fd,)) as signer:
+                with signer.stdin as stream:
+                    remaining = size - 2
+                    while remaining:
+                        chunk = source.read(min(remaining, CHUNK))
+                        if not chunk:
+                            raise ValueError('Candidate ZIP ended while signing')
+                        digest.update(chunk)
+                        signed.write(chunk)
+                        stream.write(chunk)
+                        remaining -= len(chunk)
+                if signer.wait() != 0:
+                    raise ValueError('Android signer failed')
+            digest.update(b'\x00\x00')
+            if digest.hexdigest() != facts['unsignedSha256']:
+                raise ValueError('Unsigned ZIP contents differ from the completed build')
+            cms = cms_path.read_bytes()
+            length = len(cms) + 6
+            if not 6 < length <= 65535 or b'PK\x05\x06' in cms:
+                raise ValueError('Signature cannot be encoded in the Android ZIP footer')
+            signed.write(struct.pack('<H', length) + cms + struct.pack('<H2sH', length, b'\xff\xff', length))
+            signed.flush()
+            os.fsync(signed.fileno())
+        os.link(pending, output)
+
+
 def verify_package(package, facts, pinned):
     if package.is_symlink() or not package.is_file() or not 28 <= package.stat().st_size <= 16 * 1024**3:
         raise ValueError('Expected a local signed recovery ZIP up to 16 GiB')
@@ -349,6 +404,14 @@ def main():
     facts = sub.add_parser('record')
     facts.add_argument('package', type=Path)
     facts.add_argument('output', type=Path)
+    sign = sub.add_parser('sign')
+    sign.add_argument('--run', type=int, required=True)
+    sign.add_argument('--device', choices=DEVICES, required=True)
+    sign.add_argument('--package', type=Path, required=True)
+    sign.add_argument('--output', type=Path, required=True)
+    sign.add_argument('--certificate', type=Path, required=True)
+    sign.add_argument('--key', type=Path, required=True)
+    sign.add_argument('--password-fd', type=int, required=True)
     upload = sub.add_parser('submit')
     upload.add_argument('--run', type=int, required=True)
     upload.add_argument('--device', choices=DEVICES, required=True)
@@ -363,6 +426,9 @@ def main():
     args = parser.parse_args()
     if args.command == 'record':
         record(args.package, args.output)
+    elif args.command == 'sign':
+        sign_candidate(args.package, args.output, facts_for(args.run, args.device),
+                       args.certificate, args.key, args.password_fd)
     elif args.command == 'submit':
         submit(args)
     else:

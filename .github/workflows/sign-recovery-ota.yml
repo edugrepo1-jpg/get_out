@@ -1,0 +1,113 @@
+name: Sign Recovery OTA and prepare Studio draft
+
+on:
+  workflow_run:
+    workflows: ["Build ColorOS 17 Port"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Completed Recovery OTA build to sign without rebuilding the ROM
+        required: true
+        type: string
+      version:
+        description: Optional displayed OTA version
+        required: false
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    outputs:
+      run_id: ${{ steps.candidate.outputs.run_id }}
+    steps:
+      - name: Confirm the signed-OTA build provenance
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+          DISPATCH_ACTOR: ${{ vars.SLEEPYHEAD_OTA_ANDROID_SIGNER_ACTOR }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[1-9][0-9]{0,15}$ ]]
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+          artifacts=$(gh api "$api/artifacts?name=sleepyhead-ota-unsigned-r8s")
+          if ! jq -e '.artifacts | any(.name=="sleepyhead-ota-unsigned-r8s" and .expired==false)' <<< "$artifacts" >/dev/null; then
+            [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]
+            exit 0
+          fi
+          [[ -n "$DISPATCH_ACTOR" ]]
+          gh api "$api" | jq -e --arg repo "$GITHUB_REPOSITORY" --arg actor "$DISPATCH_ACTOR" '
+            .head_repository.full_name==$repo and .head_branch=="main" and .conclusion=="success" and
+            .event=="workflow_dispatch" and .actor.login==$actor and .triggering_actor.login==$actor and
+            (.path|split("@")[0])==".github/workflows/build.yml"
+          ' >/dev/null
+          printf 'run_id=%s\n' "$RUN_ID" >> "$GITHUB_OUTPUT"
+
+  sign:
+    name: Android sign and stage r8s ZIP
+    needs: candidate
+    if: needs.candidate.outputs.run_id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency:
+      group: r8s-signing-${{ needs.candidate.outputs.run_id }}
+      cancel-in-progress: false
+    environment: ota-android-signer-r8s
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install age
+        run: sudo apt-get update -qq && sudo apt-get install -y age
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: sleepyhead-ota-unsigned-r8s
+          path: ${{ runner.temp }}/ota-encrypted
+          run-id: ${{ needs.candidate.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Sign the authenticated build and import it into Studio
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ needs.candidate.outputs.run_id }}
+          OTA_VERSION: ${{ inputs.version }}
+          OTA_AGE_IDENTITY: ${{ secrets.SLEEPYHEAD_R8S_CANDIDATE_AGE_IDENTITY }}
+          OTA_ANDROID_KEY: ${{ secrets.SLEEPYHEAD_R8S_ANDROID_KEY_ENCRYPTED }}
+          OTA_ANDROID_PASSWORD: ${{ secrets.SLEEPYHEAD_R8S_ANDROID_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ -n "$OTA_AGE_IDENTITY" && -n "$OTA_ANDROID_KEY" && -n "$OTA_ANDROID_PASSWORD" ]]
+          work=$(mktemp -d "$RUNNER_TEMP/ota-signing.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          shopt -s nullglob
+          encrypted=("$RUNNER_TEMP"/ota-encrypted/*_UNSIGNED.zip.age)
+          (( ${#encrypted[@]} == 1 ))
+          [[ -f "${encrypted[0]}" && ! -L "${encrypted[0]}" ]]
+          printf '%s\n' "$OTA_AGE_IDENTITY" > "$work/age.key"
+          printf '%s\n' "$OTA_ANDROID_KEY" > "$work/android.pem"
+          exec 3< <(printf '%s\n' "$OTA_ANDROID_PASSWORD")
+          unset OTA_AGE_IDENTITY OTA_ANDROID_KEY OTA_ANDROID_PASSWORD
+          age --decrypt --identity "$work/age.key" --output "$work/Recovery_UNSIGNED.zip" "${encrypted[0]}"
+          unlink "$work/age.key"
+          unlink "${encrypted[0]}"
+          python3 .github/scripts/signed-ota-intake.py sign --run "$RUN_ID" --device r8s \
+            --package "$work/Recovery_UNSIGNED.zip" --output "$work/Recovery.zip" \
+            --certificate .github/ota/recovery-cert-r8s.pem --key "$work/android.pem" --password-fd 3
+          exec 3<&-
+          unlink "$work/android.pem"
+          unlink "$work/Recovery_UNSIGNED.zip"
+          version=()
+          if [[ -n "$OTA_VERSION" ]]; then version=(--version "$OTA_VERSION"); fi
+          python3 .github/scripts/signed-ota-intake.py submit --run "$RUN_ID" --device r8s \
+            --package "$work/Recovery.zip" "${version[@]}"

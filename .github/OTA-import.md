@@ -1,5 +1,23 @@
 # Importar OTA assinada para o Studio
 
+## Assinatura automática do r8s pelo GitHub
+
+Ao concluir uma build de OTA da `main` com `TARGET=r8s`, o workflow
+**Sign Recovery OTA and prepare Studio draft** recebe o artefato cifrado e os
+fatos da execução. Ele confere a origem e a tentativa, usa o certificado Recovery
+fixado, assina o ZIP e envia partes de até 1900 MiB a uma Release privada. O
+Studio recebe o manifesto pelo fluxo automático e mantém a aprovação da
+distribuição na Bancada. O mesmo workflow pode receber o ID de uma build já
+concluída para assinar seus artefatos sem compilar a ROM novamente.
+
+Restrinja `ota-android-signer-r8s` à branch `main` e configure
+`SLEEPYHEAD_R8S_CANDIDATE_AGE_IDENTITY`, `SLEEPYHEAD_R8S_ANDROID_KEY_ENCRYPTED`
+e `SLEEPYHEAD_R8S_ANDROID_PASSWORD` somente nesse ambiente. A variável de
+repositório `SLEEPYHEAD_OTA_ANDROID_SIGNER_ACTOR` identifica o mantenedor
+autorizado a disparar a build. O job de assinatura usa um runner hospedado
+separado do job de compilação e remove a chave temporária antes de enviar os
+arquivos. As chaves TUF continuam no publicador do Studio.
+
 ### Enviar um ZIP assinado ao Studio via GitHub Releases
 
 Faça a assinatura Android na estação autorizada. Use o ZIP assinado da execução que
@@ -38,7 +56,7 @@ A importação confere o tamanho, o SHA-256, os metadados de versão do ZIP e o 
 
 Preencha `OTA_LINK`, `TARGET`, `SOURCE_REF`, `OTA_MODEL` e `OTA_BASE_REVISION`. O modelo tem de constar no `device.json` da source selecionada. `SOURCE_REF` é o commit de destino e `OTA_BASE_REVISION` é o commit exato já instalado. Esse fluxo usa a raiz pública da origem OTA com a impressão SHA-256 aprovada pela equipe em `SLEEPYHEAD_OTA_ROOT_SHA256`. Configure também `SLEEPYHEAD_OTA_CANDIDATE_RECIPIENT` com o destinatário público age da estação de assinatura.
 
-O candidato fica no artefato `sleepyhead-ota-unsigned-<alvo>`, cifrado para a estação offline. Nessa estação, recupere o ZIP com `age --decrypt -i CAMINHO_DA_IDENTIDADE --output CANDIDATO_UNSIGNED.zip ARQUIVO.zip.age`, confira o modelo e a base e aplique a assinatura OTA. As chaves privadas age e OTA ficam na estação de assinatura. O upload para os espelhos acontece depois da assinatura.
+O candidato fica no artefato `sleepyhead-ota-unsigned-<alvo>`, cifrado para o assinador. Para alvos provisionados fora do workflow automático, recupere o ZIP na estação autorizada com `age --decrypt -i CAMINHO_DA_IDENTIDADE --output CANDIDATO_UNSIGNED.zip ARQUIVO.zip.age`, confira o modelo e a base e aplique a assinatura OTA. As chaves privadas age e OTA ficam no assinador. O upload ocorre depois da assinatura.
 
 ## Preparar uma ROM-base para homologação
 

@@ -4,7 +4,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import struct
 import subprocess
 import tempfile
 import unittest
@@ -33,13 +32,13 @@ class IntakeTest(unittest.TestCase):
     def test_signature_binds_exact_unsigned_package_and_certificate(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work)
-            key, public, cms = (path / name for name in ('fixture.key', 'fixture.crt', 'fixture.der'))
+            key, public = (path / name for name in ('fixture.key', 'fixture.crt'))
             subprocess.run([
-                'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=OTA fixture',
+                'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-passout', 'pass:fixture', '-subj', '/CN=OTA fixture',
                 '-keyout', str(key), '-out', str(public), '-days', '1',
             ], check=True, capture_output=True)
             cert = subprocess.check_output(['openssl', 'x509', '-in', str(public), '-outform', 'DER'])
-            package = path / 'candidate.zip'
+            package = path / 'candidate_UNSIGNED.zip'
             with zipfile.ZipFile(package, 'w') as archive:
                 archive.writestr(intake.DESCRIPTOR, json.dumps({
                     'schema': 2, 'device': 'r8s', 'model': 'SM-G780F',
@@ -53,15 +52,23 @@ class IntakeTest(unittest.TestCase):
             unsigned = package.read_bytes()
             facts = {**intake.zip_identity(package),
                      'unsignedSha256': hashlib.sha256(unsigned).hexdigest(), 'unsignedSize': len(unsigned)}
-            subprocess.run([
-                'openssl', 'cms', '-sign', '-binary', '-noattr', '-outform', 'DER',
-                '-signer', str(public), '-inkey', str(key), '-out', str(cms),
-            ], input=unsigned[:-2], check=True)
-            signature = cms.read_bytes()
-            length = len(signature) + 6
-            signed = unsigned[:-2] + struct.pack('<H', length) + signature + struct.pack('<H2sH', length, b'\xff\xff', length)
-            package.write_bytes(signed)
             pinned = hashlib.sha256(cert).hexdigest()
+            (path / 'ota').mkdir()
+            anchors = path / 'ota/recovery-cert-sha256.json'
+            anchors.write_text(json.dumps({'r8s': pinned}))
+            password = path / 'fixture-password'
+            password.write_text('fixture\n')
+            output = path / 'signed.zip'
+            with patch.object(intake, '__file__', str(path / 'scripts/signed-ota-intake.py')):
+                (path / 'scripts').mkdir()
+                with password.open('rb') as secret:
+                    intake.sign_candidate(package, output, facts, public, key, secret.fileno())
+                with self.assertRaisesRegex(ValueError, 'contents differ'), password.open('rb') as secret:
+                    intake.sign_candidate(package, path / 'rejected.zip', {**facts, 'unsignedSha256': 'f' * 64},
+                                          public, key, secret.fileno())
+                self.assertFalse((path / 'rejected.zip').exists())
+            package = output
+            signed = package.read_bytes()
             self.assertEqual(intake.verify_package(package, facts, pinned), (len(signed), hashlib.sha256(signed).hexdigest()))
             with self.assertRaisesRegex(ValueError, 'different Android certificate'):
                 intake.verify_package(package, facts, 'b' * 64)
