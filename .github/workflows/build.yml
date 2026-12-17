@@ -769,7 +769,7 @@ jobs:
     environment: ota-staging
     permissions:
       contents: write
-      actions: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -794,6 +794,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           overwrite: true
+      - name: Send the imported OTA manifest to Studio
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run studio-manifest.yml --ref main -f "run_id=$GITHUB_RUN_ID"
 
   stage-github-ota:
     name: Prepare draft GitHub Releases

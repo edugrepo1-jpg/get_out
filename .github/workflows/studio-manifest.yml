@@ -4,12 +4,18 @@ on:
     workflows: ["Build ColorOS 17 Port"]
     types: [completed]
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Official build execution containing the Studio manifest
+        type: string
+        required: true
 permissions:
   actions: read
   contents: read
 jobs:
   report:
-    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository }}
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: studio-reporter
@@ -17,7 +23,7 @@ jobs:
       - name: Forward the small Actions-signed archives
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
           STUDIO_SECRET: ${{ secrets.STUDIO_GITHUB_WEBHOOK_SECRET }}
         run: |
           python3 - <<'PY'
@@ -35,8 +41,21 @@ jobs:
           repo = 'edugrepo1-jpg/get_out'
           run = int(os.environ['RUN_ID'])
           endpoint = 'https://sleepyheadproject.pages.dev/hooks/studio/github'
+          run_api = f'repos/{repo}/actions/runs/{run}'
+          for attempt in range(18):
+              build = json.loads(subprocess.check_output(['gh', 'api', run_api], timeout=10))
+              if (build['head_repository']['full_name'] != repo or build['head_branch'] != 'main'
+                      or build['path'].split('@', 1)[0] != '.github/workflows/build.yml'):
+                  raise ValueError('Studio manifests must come from the official main build')
+              if build['status'] == 'completed':
+                  if build['conclusion'] != 'success':
+                      raise ValueError('The build did not complete successfully')
+                  break
+              if attempt == 17:
+                  raise TimeoutError('The originating build has not completed')
+              time.sleep(5)
           listing = subprocess.check_output(
-              ['gh', 'api', f'repos/{repo}/actions/runs/{run}/artifacts?per_page=100'],
+              ['gh', 'api', run_api + '/artifacts?per_page=100'],
               timeout=30,
           )
           allowed = re.compile(r'sleepyhead-ota-manifest-(x1s|y2s|z3s|c1s|c2s|r8s)')
