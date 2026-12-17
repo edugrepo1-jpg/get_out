@@ -126,8 +126,8 @@ def stage_release(package, identity, model, workflow):
                 url = f'https://uploads.github.com/repos/{REPOSITORY}/releases/{release["id"]}/assets?name={path.name}'
                 headers = 'Authorization: Bearer ' + os.environ['GH_TOKEN'] + '\nContent-Type: application/octet-stream\n'
                 subprocess.run(
-                    ['curl', '--fail', '--silent', '--show-error', '--request', 'POST',
-                     '--header', '@-', '--data-binary', '@' + str(path), '--output', os.devnull, url],
+                    ['curl', '--fail', '--silent', '--show-error', '--connect-timeout', '20', '--max-time', '900',
+                     '--request', 'POST', '--header', '@-', '--upload-file', str(path), '--output', os.devnull, url],
                     input=headers, text=True, check=True,
                 )
             now = {asset['name']: asset for asset in gh_json(endpoint)}
@@ -135,6 +135,7 @@ def stage_release(package, identity, model, workflow):
             if asset['state'] != 'uploaded' or asset['size'] != part_size or asset['digest'] != 'sha256:' + part_hash:
                 raise ValueError('GitHub did not confirm the original part bytes')
             official.append({'asset': asset['id'], 'size': part_size, 'sha256': part_hash})
+            print(f'Verified {path.name} ({part_size} bytes) on the private GitHub draft.', flush=True)
     identity['mirrors'] = []
     identity['github'] = {'model': model, 'releaseId': release['id'], 'parts': official}
     return release['id']
