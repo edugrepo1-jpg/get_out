@@ -1,4 +1,5 @@
 name: Report verified OTA manifests to Studio
+run-name: Studio manifest ${{ inputs.run_id || github.event.workflow_run.id || 'retry' }}
 on:
   workflow_run:
     workflows: ["Build ColorOS 17 Port"]
@@ -10,10 +11,52 @@ on:
         description: Official build execution containing the Studio manifest
         type: string
         required: true
+  schedule:
+    - cron: "16,46 * * * *"
 permissions:
   actions: read
   contents: read
 jobs:
+  retry:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Retry manifest deliveries without a successful report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          from datetime import datetime, timedelta, timezone
+          import json
+          import re
+          import subprocess
+
+          project = 'edugrepo1-jpg/get_out'
+          api = f'repos/{project}/actions'
+          def get(path):
+              return json.loads(subprocess.check_output(['gh', 'api', f'{api}/{path}'], timeout=10))
+
+          builds = get('workflows/build.yml/runs?branch=main&status=success&per_page=50')['workflow_runs']
+          reports = get('workflows/studio-manifest.yml/runs?branch=main&per_page=100')['workflow_runs']
+          acknowledged = {report['display_title'] for report in reports if report['conclusion'] == 'success'
+                          or report['status'] in ('queued', 'in_progress', 'waiting', 'requested')}
+          minimum = datetime.now(timezone.utc) - timedelta(days=2)
+          archive = re.compile(r'sleepyhead-ota-manifest-(x1s|y2s|z3s|c1s|c2s|r8s)')
+          for build in builds:
+              run = int(build['id'])
+              completed = datetime.fromisoformat(build['updated_at'])
+              if completed < minimum or f'Studio manifest {run}' in acknowledged:
+                  continue
+              artifacts = get(f'runs/{run}/artifacts?per_page=100')['artifacts']
+              if any(not item['expired'] and archive.fullmatch(item['name']) for item in artifacts):
+                  subprocess.run(['gh', 'workflow', 'run', 'studio-manifest.yml', '--repo', project,
+                                  '--ref', 'main', '-f', f'run_id={run}'], check=True, timeout=10)
+          PY
+
   report:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-24.04
