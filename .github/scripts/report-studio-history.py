@@ -43,7 +43,10 @@ def send_history():
         'source': source,
         'commits': commits,
     }, ensure_ascii=False).encode()
-    headers = {'Content-Type': 'application/json'}
+    headers = {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Sleepyhead-Studio-History/1.0',
+    }
     secret = os.environ.get('STUDIO_ROM_HISTORY_SECRET', '')
     if secret:
         timestamp = str(int(time.time()))
@@ -70,7 +73,9 @@ def send_history():
             break
         except urllib.error.HTTPError as error:
             if error.code not in (429, 502, 503, 504) or attempt == 2:
-                raise
+                status = error.headers.get('X-Studio-History-Status')
+                detail = f' ({status})' if status in ('invalid-identity', 'invalid-signature') else ''
+                raise SystemExit(f'Studio history request failed with HTTP {error.code}{detail}.') from None
             time.sleep(2 ** attempt)
 
 
