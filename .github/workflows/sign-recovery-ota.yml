@@ -110,4 +110,4 @@ jobs:
           version=()
           if [[ -n "$OTA_VERSION" ]]; then version=(--version "$OTA_VERSION"); fi
           python3 .github/scripts/signed-ota-intake.py submit --run "$RUN_ID" --device r8s \
-            --package "$work/Recovery.zip" "${version[@]}"
+            --package "$work/Recovery.zip" --default-branch-release "${version[@]}"

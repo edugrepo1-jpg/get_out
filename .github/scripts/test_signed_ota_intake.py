@@ -124,6 +124,13 @@ class IntakeTest(unittest.TestCase):
                 self.assertEqual(manifest['run'], 22)
                 self.assertEqual(manifest['metadata'], facts['metadata'])
                 self.assertEqual(manifest['candidate'], {'run': 21, 'attempt': 2, 'workflowCommit': '3' * 40})
+                remote['target_commitish'] = 'main'
+                with self.assertRaisesRegex(ValueError, 'authenticated build'):
+                    intake.relay(8, 'r8s', output)
+                with patch.object(intake, 'fetch_small', return_value=json.dumps(json.loads(body) | {'releaseRef': 'main'})):
+                    intake.relay(8, 'r8s', output)
+                    self.assertEqual(json.loads(output.read_text()), manifest)
+                remote['target_commitish'] = facts['workflowCommit']
                 remote['assets'][1]['digest'] = 'sha256:' + 'd' * 64
                 with self.assertRaisesRegex(ValueError, 'asset changed'):
                     intake.relay(8, 'r8s', output)

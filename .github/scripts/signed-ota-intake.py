@@ -281,8 +281,12 @@ def submit(args):
         'size': size, 'sha256': digest, 'changelog': notes, 'mirrors': [],
     }
     validate_release_data(release, facts)
-    release_id = github.stage_release(args.package, release, facts['model'], facts['workflowCommit'])
-    manifest = json.dumps({'schema': 1, 'candidate': facts, 'release': release}, ensure_ascii=False).encode() + b'\n'
+    # GitHub's workflow token can stage Releases at the default branch. The
+    # authenticated build provenance is independent of that Release reference.
+    release_ref = 'main' if args.default_branch_release else facts['workflowCommit']
+    release_id = github.stage_release(args.package, release, facts['model'], release_ref)
+    manifest = json.dumps({'schema': 1, 'candidate': facts, 'release': release, 'releaseRef': release_ref},
+                          ensure_ascii=False).encode() + b'\n'
     if len(manifest) > LIMIT:
         raise ValueError('Intake manifest exceeds its limit')
     endpoint = f'repos/{REPO}/releases/{release_id}/assets'
@@ -369,7 +373,9 @@ def relay(release_id, device, output):
     if body['schema'] != 1:
         raise ValueError('Unsupported intake manifest')
     facts = facts_for(body['candidate']['run'], device)
-    if body['candidate'] != facts or remote['target_commitish'] != facts['workflowCommit']:
+    release_ref = body.get('releaseRef', facts['workflowCommit'])
+    if (body['candidate'] != facts or release_ref not in ('main', facts['workflowCommit'])
+            or remote['target_commitish'] != release_ref):
         raise ValueError('Draft does not correspond to the authenticated build')
     release = body['release']
     validate_release_data(release, facts)
@@ -419,6 +425,7 @@ def main():
     upload.add_argument('--version')
     upload.add_argument('--sequence', type=int)
     upload.add_argument('--notes', type=Path)
+    upload.add_argument('--default-branch-release', action='store_true')
     report = sub.add_parser('relay')
     report.add_argument('--release', type=int, required=True)
     report.add_argument('--device', choices=DEVICES, required=True)
