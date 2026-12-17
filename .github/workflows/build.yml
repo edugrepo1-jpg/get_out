@@ -55,6 +55,10 @@ on:
         description: "Private Release draft produced by the recovery signing station"
         type: string
         default: ''
+      HISTORY_ONLY:
+        description: Sync commit history for an existing ROM revision without rebuilding
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -64,8 +68,58 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  sync-history:
+    if: inputs.HISTORY_ONLY && github.ref == 'refs/heads/main'
+    environment: rom-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check history sync inputs
+        id: source
+        env:
+          SOURCE: ${{ secrets.ROM_SOURCE_REPOSITORY }}
+          REF: ${{ inputs.SOURCE_REF }}
+          DEVICE: ${{ inputs.TARGET }}
+        run: |
+          set -euo pipefail
+          [[ "$REF" =~ ^[0-9a-f]{40}$ && "$DEVICE" =~ ^(r8s|x1s|y2s|z3s|c1s|c2s)$ ]]
+          case "$SOURCE" in
+            At30c/ColorOS17-Exynos990|edugrepo1-jpg/coloros17-source-temporary) ;;
+            *) exit 1 ;;
+          esac
+          printf 'owner=%s\nrepository=%s\n' "${SOURCE%/*}" "${SOURCE#*/}" >> "$GITHUB_OUTPUT"
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        if: vars.ROM_SOURCE_APP_CLIENT_ID != ''
+        id: access
+        with:
+          client-id: ${{ vars.ROM_SOURCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ROM_SOURCE_APP_PRIVATE_KEY }}
+          owner: ${{ steps.source.outputs.owner }}
+          repositories: ${{ steps.source.outputs.repository }}
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ secrets.ROM_SOURCE_REPOSITORY }}
+          ref: ${{ inputs.SOURCE_REF }}
+          token: ${{ steps.access.outputs.token || secrets.GH_AUTH }}
+          fetch-depth: 128
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Sync the private ROM history
+        env:
+          DEVICE: ${{ inputs.TARGET }}
+          SOURCE_REF: ${{ inputs.SOURCE_REF }}
+        run: |
+          set -euo pipefail
+          relay="$RUNNER_TEMP/report-studio-history.py"
+          curl --fail --silent --show-error "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/.github/scripts/report-studio-history.py" -o "$relay"
+          python3 "$relay"
+
   build:
-    if: inputs.SIGNED_OTA_RELEASE == '' && inputs.STAGED_RELEASE_ID == ''
+    if: ${{ !inputs.HISTORY_ONLY && inputs.SIGNED_OTA_RELEASE == '' && inputs.STAGED_RELEASE_ID == '' }}
     environment: rom-source
     permissions:
       contents: read
@@ -716,7 +770,7 @@ jobs:
           retention-days: 7
 
   import-signed-ota:
-    if: inputs.SIGNED_OTA_RELEASE != '' && inputs.STAGED_RELEASE_ID == ''
+    if: ${{ !inputs.HISTORY_ONLY && inputs.SIGNED_OTA_RELEASE != '' && inputs.STAGED_RELEASE_ID == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -763,7 +817,7 @@ jobs:
 
   import-staged-release:
     name: Import signed OTA (${{ inputs.TARGET }})
-    if: github.ref == 'refs/heads/main' && inputs.STAGED_RELEASE_ID != ''
+    if: ${{ !inputs.HISTORY_ONLY && github.ref == 'refs/heads/main' && inputs.STAGED_RELEASE_ID != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: ota-staging

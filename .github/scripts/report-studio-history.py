@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Send the checked-out ROM commit subjects straight to the private Studio."""
 import json
+import base64
 import os
 import subprocess
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -51,9 +53,23 @@ def send_history():
         'Authorization': 'Bearer ' + identity,
         'Content-Type': 'application/json',
     })
-    with opener.open(request, timeout=20) as response:
-        if response.status != 202:
-            raise ValueError('The Studio did not accept the build history')
+    try:
+        with opener.open(request, timeout=20) as response:
+            if response.status != 202:
+                raise ValueError('The Studio did not accept the build history')
+    except urllib.error.HTTPError as error:
+        if error.code == 403:
+            segment = identity.split('.')[1]
+            claims = json.loads(base64.urlsafe_b64decode(segment + '=' * (-len(segment) % 4)))
+            expected = {
+                'repository': 'edugrepo1-jpg/get_out', 'repository_id': '1492366260',
+                'workflow_ref': 'edugrepo1-jpg/get_out/.github/workflows/build.yml@refs/heads/main',
+                'environment': 'rom-source', 'event_name': 'workflow_dispatch',
+                'ref': 'refs/heads/main', 'runner_environment': 'github-hosted', 'aud': ENDPOINT,
+            }
+            mismatches = [field for field, value in expected.items() if claims.get(field) != value]
+            raise ValueError(f'Studio denied the history identity. Mismatched claims: {mismatches}') from None
+        raise
 
 
 if __name__ == '__main__':
