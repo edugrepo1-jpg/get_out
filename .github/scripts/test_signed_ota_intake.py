@@ -17,6 +17,19 @@ spec.loader.exec_module(intake)
 
 
 class IntakeTest(unittest.TestCase):
+    def test_actions_archive_and_release_asset_use_distinct_accept_headers(self):
+        payload = b'fixture'
+        asset = {'size': len(payload), 'size_in_bytes': len(payload),
+                 'digest': 'sha256:' + hashlib.sha256(payload).hexdigest()}
+        cases = (
+            ('actions/artifacts/5/zip', True, 'application/vnd.github+json'),
+            ('releases/assets/9', False, 'application/octet-stream'),
+        )
+        for path, zipped, media_type in cases:
+            with self.subTest(path=path), patch.object(intake.subprocess, 'check_output', return_value=payload) as request:
+                self.assertEqual(intake.fetch_small(path, asset, zipped=zipped), payload)
+                request.assert_called_once_with(['gh', 'api', path, '-H', f'Accept: {media_type}'], timeout=30)
+
     def test_signature_binds_exact_unsigned_package_and_certificate(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work)

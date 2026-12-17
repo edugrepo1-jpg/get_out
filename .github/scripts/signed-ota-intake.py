@@ -101,7 +101,8 @@ def fetch_small(endpoint, asset, zipped=False):
     size = asset['size_in_bytes'] if zipped else asset['size']
     if not 0 < size <= LIMIT * 2 or not re.fullmatch(r'sha256:[0-9a-f]{64}', asset.get('digest') or ''):
         raise ValueError('Intake attachment lacks a trusted digest or exceeds its limit')
-    data = subprocess.check_output(['gh', 'api', endpoint, '-H', 'Accept: application/octet-stream'], timeout=30)
+    media_type = 'application/vnd.github+json' if zipped else 'application/octet-stream'
+    data = subprocess.check_output(['gh', 'api', endpoint, '-H', f'Accept: {media_type}'], timeout=30)
     if len(data) != size or 'sha256:' + hashlib.sha256(data).hexdigest() != asset['digest']:
         raise ValueError('GitHub intake attachment did not match its digest')
     return data
